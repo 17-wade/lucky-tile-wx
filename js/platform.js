@@ -20,6 +20,38 @@
       const offsetX = (sw - LOGICAL_W * scale) / 2;
       const offsetY = (sh - LOGICAL_H * scale) / 2;
 
+      // 计算微信右上角胶囊按钮在逻辑画布中的区域，避免按钮被遮挡
+      let capsule = { left: LOGICAL_W - 110, top: 8, right: LOGICAL_W - 12, bottom: 44, width: 98, height: 36 };
+      try {
+        if (typeof wx.getMenuButtonBoundingClientRect === 'function') {
+          const rect = wx.getMenuButtonBoundingClientRect();
+          if (rect && rect.width > 0) {
+            capsule = {
+              left: (rect.left - offsetX) / scale,
+              top: (rect.top - offsetY) / scale,
+              right: (rect.right - offsetX) / scale,
+              bottom: (rect.bottom - offsetY) / scale,
+              width: rect.width / scale,
+              height: rect.height / scale
+            };
+          }
+        }
+      } catch (_) {}
+
+      // 开启微信右上角转发菜单
+      let sharePayloadGetter = () => ({
+        title: '🀄 来雀神小馆 1v1 搓一局可爱麻将！',
+        query: 'mode=duo'
+      });
+      try {
+        if (typeof wx.showShareMenu === 'function') {
+          wx.showShareMenu({ withShareTicket: true, menus: ['shareAppMessage', 'shareTimeline'] });
+        }
+        if (typeof wx.onShareAppMessage === 'function') {
+          wx.onShareAppMessage(() => sharePayloadGetter());
+        }
+      } catch (_) {}
+
       let tapCb = null;
       wx.onTouchStart((e) => {
         if (tapCb && e.changedTouches && e.changedTouches[0]) {
@@ -27,6 +59,17 @@
           tapCb((t.clientX - offsetX) / scale, (t.clientY - offsetY) / scale);
         }
       });
+
+      const showQueryListeners = [];
+      try {
+        if (typeof wx.onShow === 'function') {
+          wx.onShow((res) => {
+            if (res && res.query) {
+              showQueryListeners.forEach((fn) => fn(res.query));
+            }
+          });
+        }
+      } catch (_) {}
 
       return {
         isWeChat: true,
@@ -37,6 +80,7 @@
         renderScale: scale,
         offsetX,
         offsetY,
+        capsule,
         onTap(cb) { tapCb = cb; },
         getStorage(k) {
           try { return wx.getStorageSync(k) || null; } catch (_) { return null; }
@@ -46,6 +90,67 @@
         },
         vibrateLight() {
           if (wx.vibrateShort) wx.vibrateShort({ type: 'light' });
+        },
+        setShareProvider(fn) {
+          if (typeof fn === 'function') sharePayloadGetter = fn;
+        },
+        shareInvite({ title, query }) {
+          try {
+            if (typeof wx.shareAppMessage === 'function') {
+              wx.shareAppMessage({ title, query });
+              return true;
+            }
+          } catch (_) {}
+          return false;
+        },
+        getLaunchQuery() {
+          try {
+            if (typeof wx.getLaunchOptionsSync === 'function') {
+              const opt = wx.getLaunchOptionsSync();
+              return (opt && opt.query) || {};
+            }
+          } catch (_) {}
+          return {};
+        },
+        onShowQuery(cb) {
+          if (typeof cb === 'function') showQueryListeners.push(cb);
+        },
+        copyText(text, onDone) {
+          try {
+            if (typeof wx.setClipboardData === 'function') {
+              wx.setClipboardData({
+                data: String(text),
+                success: () => onDone && onDone(true),
+                fail: () => onDone && onDone(false)
+              });
+              return;
+            }
+          } catch (_) {}
+          if (onDone) onDone(false);
+        },
+        promptText(title, placeholder, onResult) {
+          try {
+            if (typeof wx.showModal === 'function') {
+              wx.showModal({
+                title,
+                editable: true,
+                placeholderText: placeholder || '',
+                confirmText: '加入',
+                cancelText: '取消',
+                success: (res) => {
+                  if (res.confirm && res.content) onResult(res.content.trim());
+                }
+              });
+              return;
+            }
+          } catch (_) {}
+        },
+        showToast(title) {
+          try {
+            if (typeof wx.showToast === 'function') {
+              wx.showToast({ title, icon: 'none', duration: 1800 });
+            }
+          } catch (_) {}
         }
       };
     }
@@ -84,6 +189,7 @@
       renderScale: cssW / LOGICAL_W,
       offsetX: 0,
       offsetY: 0,
+      capsule: null,
       onTap(cb) { tapCb = cb; },
       getStorage(k) {
         try {
@@ -94,7 +200,45 @@
       setStorage(k, v) {
         try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {}
       },
-      vibrateLight() {}
+      vibrateLight() {},
+      setShareProvider() {},
+      shareInvite({ query }) {
+        try {
+          const base = `${window.location.origin}${window.location.pathname}`;
+          const url = query ? `${base}?${query}` : base;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).catch(() => {});
+          }
+        } catch (_) {}
+        return true;
+      },
+      getLaunchQuery() {
+        const res = {};
+        try {
+          const sp = new URLSearchParams(window.location.search || '');
+          sp.forEach((v, k) => { res[k] = v; });
+        } catch (_) {}
+        return res;
+      },
+      onShowQuery() {},
+      copyText(text, onDone) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(String(text))
+              .then(() => onDone && onDone(true))
+              .catch(() => onDone && onDone(false));
+            return;
+          }
+        } catch (_) {}
+        if (onDone) onDone(false);
+      },
+      promptText(title, placeholder, onResult) {
+        try {
+          const val = window.prompt(title, placeholder || '');
+          if (val && val.trim()) onResult(val.trim());
+        } catch (_) {}
+      },
+      showToast() {}
     };
   }
 

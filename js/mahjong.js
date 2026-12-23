@@ -1,7 +1,8 @@
 /**
- * 扩展麻将引擎：支持 万(0-8) / 筒(9-17) / 条(18-26) / 字(27-33)
- * 内置 3 大玩法：沈阳麻将、辽阳麻将、四川麻将（血战定缺）
- * 提供精确听牌 + 实时番数计算、杠牌、夹胡/清一色/七对/龙七对/宝牌番型分析
+ * 正宗地方麻将规则引擎：支持 万(0-8) / 筒(9-17) / 条(18-26) / 字(27-33)
+ * 1. 沈阳麻将：136张无百搭，可吃/碰/杠/旋风杠/喜杠，胡牌需过四关（开门 + 三色全 + 带幺九 + 有叉），夹胡/飘胡/手把一
+ * 2. 辽阳麻将：136张暗留宝牌，严禁吃牌，上听报听看宝（摸宝/对宝），带幺九、支持闭门/开门/旋风杠/喜杠/七对/飘胡
+ * 3. 四川麻将：108张无字牌，不可吃，开局定缺 + 血战到底 + 刮风下雨
  */
 (function (root) {
   const TILES = [];
@@ -17,33 +18,62 @@
     shenyang: {
       id: 'shenyang',
       name: '沈阳麻将',
-      tag: '东北经典 · 夹胡飘胡',
-      desc: '含万筒条+风箭(136张)。特色：夹胡翻倍、飘胡(对对胡)×4、清一色×8、门清×2！',
+      tag: '可吃可杠 · 三色全/带幺九/开门',
+      desc: '136张无百搭。可吃碰杠与旋风杠/喜杠；胡牌需开门+三色全+带幺九+有叉，夹胡飘胡高番！',
       rulesDetail: [
-        '• 牌库：万、筒、条 + 东南西北中发白（136张），开局翻1张福牌可百搭。',
-        '• 夹胡(×2)：听牌仅胡中间一张（如46万听5万）或单吊将牌时番数翻倍。',
-        '• 飘胡/碰碰胡(×4)：全部由刻子(3张相同)与将牌组成。',
-        '• 门清(×2)：未碰过牌直接胡牌；清一色(×8)：全副牌为同一花色。',
-        '• 站立自摸(×2)与杠牌(×2)均可叠加计算！'
+        '• 牌库与动作：136张（含风箭、无百搭），可吃上家、碰、明暗杠、旋风杠(东西南北)、喜杠(中发白)。',
+        '• 胡牌四门槛：①必须开门(吃/碰/明杠) ②三色全(万筒条都有，飘胡免) ③带幺九(1/9/字牌) ④有叉(刻/杠，中发白或旋风杠可免)。',
+        '• 特色番型：夹胡/边张/单吊(×2)、飘胡(×4)、手把一(飘胡单吊×4)、自摸(×2)、旋风杠/喜杠/杠牌均可叠加！',
+        '• 提示：对局顶部实时显示【开门 / 三色 / 幺九 / 有叉】达成状态，绿勾代表已满足。'
       ],
       hasHonors: true,
-      hasWild: true,
+      hasWild: false,
+      hasBao: false,
+      canChi: true,
+      hasWindKong: true,
       needDingque: false,
       bloodBattle: false
     },
     liaoyang: {
       id: 'liaoyang',
       name: '辽阳麻将',
-      tag: '宝牌翻倍 · 喜杠加番',
-      desc: '含万筒条+风箭(136张)。特色：翻宝牌百搭且每张宝牌额外+1番，中发白喜牌加番！',
+      tag: '混牌百搭 · 鸡枪加番 · 胡后翻宝',
+      desc: '136张。翻牌下张为混、同点异花为鸡枪；须开门+三色齐+幺九(七对/飘胡例外)，胡后翻宝算宝分！',
       rulesDetail: [
-        '• 牌库：万、筒、条 + 东南西北中发白（136张），翻出“宝牌”可当任意牌。',
-        '• 宝牌加持：胡牌时手牌中每含1张宝牌额外×2倍，运气越好番数越高！',
-        '• 喜牌/箭牌(×2)：手牌或碰牌中含有中/发/白刻子时额外翻倍。',
-        '• 夹胡(×2)、七小对(×4)、飘胡(×4)、自摸(×2)均支持叠加。'
+        '• 混牌与鸡枪：开局翻1张牌，下张为【混】(万能牌，不可打不可吃碰杠，误打不能胡)；另外两花色同点为【鸡枪】(+1番/张)。',
+        '• 胡牌条件：须开门(吃/碰/明杠，仅七对可闭门) + 三色齐(飘胡/手把一/七对免) + 带幺九(七对/飘胡免)。',
+        '• 15项叠加番：自摸/庄家/闭门/点炮/杠开/海底捞/四归一/二八掌/鸡枪/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
+        '• 坐庄与结算：余16张黄庄(打混每张+2)；点炮包三家、输光掉底不负分；胡牌后翻牌墙下张计【宝分】(中3张满宝)！'
       ],
       hasHonors: true,
       hasWild: true,
+      hasBao: false,
+      hasPostWinBao: true,
+      hasJiQiang: true,
+      canChi: true,
+      hasWindKong: false,
+      needDingque: false,
+      bloodBattle: false
+    },
+    xiyangtai: {
+      id: 'xiyangtai',
+      name: '西阳台麻将',
+      tag: '带混 · 清一色/三门全 · 起手杠',
+      desc: '136张带混(翻牌下张)。禁吃只能碰；须开门(七对除外)且清一色或三门都有；清一色/碰碰胡翻番，杠分独立！',
+      rulesDetail: [
+        '• 混牌与动作：开局翻1张，下张为【混】百搭(如翻7万则8万为混)；严禁吃牌，只能碰/明暗杠。',
+        '• 胡牌门槛：须开门(七对除外) + 只能【清一色】或【万筒条三门都有】（不能两门缺一）。',
+        '• 翻番规则：清一色翻番(×2)、全是碰牌/碰碰胡翻番(×2)、自摸(+1番)、七对(+1番)均可叠加！',
+        '• 独立杠分：明杠1底分、暗杠2底分(多一倍)；起手或首摸凑齐【中发白】算明杠、【东西南北】算暗杠，亮出补牌！'
+      ],
+      hasHonors: true,
+      hasWild: true,
+      hasBao: false,
+      hasPostWinBao: false,
+      hasJiQiang: false,
+      canChi: false,
+      hasWindKong: true,
+      openingSpecialKongOnly: true,
       needDingque: false,
       bloodBattle: false
     },
@@ -51,15 +81,18 @@
       id: 'sichuan',
       name: '四川麻将',
       tag: '血战到底 · 必须定缺',
-      desc: '仅万筒条(108张无字牌)。开局定缺一门，打完缺门才能胡，一家胡牌后余家血战到底！',
+      desc: '仅万筒条(108张无字牌)，不可吃牌。开局定缺一门，打完缺门才能胡，余家血战到底！',
       rulesDetail: [
-        '• 牌库：仅万、筒、条三门（共108张，无风牌与箭牌）。',
+        '• 牌库与动作：仅万、筒、条三门（共108张，无风箭），不可吃牌，可碰、明暗杠。',
         '• 开局定缺：发牌后需选择一门花色作为“缺门”，手中有缺门牌时不能胡牌。',
         '• 血战到底：一家胡牌后牌局继续，直到3家胡牌或牌墙摸空！',
-        '• 刮风下雨：杠牌立刻赢取欢乐豆；支持平胡(1番)、对对胡(2番)、清一色(4番)、七对(4番)、龙七对(8番)！'
+        '• 刮风下雨：杠牌立刻赢豆；支持平胡、对对胡、清一色、七对、龙七对、金钩钓！'
       ],
       hasHonors: false,
       hasWild: false,
+      hasBao: false,
+      canChi: false,
+      hasWindKong: false,
       needDingque: true,
       bloodBattle: true
     }
@@ -71,6 +104,48 @@
 
   function getSuit(id) {
     return TILES[id] ? TILES[id].suit : 'wan';
+  }
+
+  function isYaoJiu(id) {
+    if (id >= 27 && id <= 33) return true; // 东南西北中发白
+    const num = (id % 9) + 1;
+    return num === 1 || num === 9;
+  }
+
+  function isDragon(id) {
+    return id >= 31 && id <= 33; // 中发白
+  }
+
+  /**
+   * 辽阳麻将：根据翻牌计算「混牌」（下一张循环）
+   * 万/筒/条：1->2..9->1；风：东->南->西->北->东；箭：中->发->白->中
+   */
+  function getNextTile(flipId) {
+    if (flipId >= 0 && flipId < 27) {
+      const suitBase = flipId - (flipId % 9);
+      return suitBase + ((flipId % 9 + 1) % 9);
+    }
+    if (flipId >= 27 && flipId <= 30) {
+      return 27 + ((flipId - 27 + 1) % 4);
+    }
+    if (flipId >= 31 && flipId <= 33) {
+      return 31 + ((flipId - 31 + 1) % 3);
+    }
+    return 0;
+  }
+
+  /**
+   * 辽阳麻将：根据翻牌计算「鸡枪」（另外两种花色同点数牌）
+   */
+  function getJiQiangTiles(flipId) {
+    if (flipId < 0 || flipId >= 27) return [];
+    const numIdx = flipId % 9;
+    const flipSuitIdx = Math.floor(flipId / 9); // 0=wan, 1=tong, 2=tiao
+    const res = [];
+    for (let s = 0; s < 3; s++) {
+      if (s !== flipSuitIdx) res.push(s * 9 + numIdx);
+    }
+    return res; // [鸡, 枪]
   }
 
   function createDeck(rulesetId) {
@@ -87,9 +162,8 @@
     return deck;
   }
 
-  function sortHand(hand, wildId, dingqueSuit = null) {
+  function sortHand(hand, wildId = -1, dingqueSuit = null) {
     return [...hand].sort((a, b) => {
-      // 定缺牌放最右边方便优先打出
       if (dingqueSuit) {
         const da = getSuit(a) === dingqueSuit ? 1 : 0;
         const db = getSuit(b) === dingqueSuit ? 1 : 0;
@@ -103,8 +177,88 @@
     });
   }
 
-  // 递归判断是否能组成全顺子/刻子面子（支持34张牌）
-  function canFormMelds(counts, wilds) {
+  // 获取所有副露展开后的全部牌
+  function getMeldTiles(melds) {
+    const arr = [];
+    for (const m of melds || []) {
+      if (m.tiles && m.tiles.length > 0) {
+        arr.push(...m.tiles);
+      } else if (m.tile !== undefined) {
+        for (let k = 0; k < (m.count || 3); k++) arr.push(m.tile);
+      }
+    }
+    return arr;
+  }
+
+  // 是否已开门（吃、碰、明杠；旋风杠/喜杠与暗杠不算开门）
+  function hasOpenDoor(melds) {
+    return (melds || []).some((m) => !m.concealed && m.type !== 'wind_kong' && m.type !== 'xi_kong');
+  }
+
+  // 是否含旋风杠或喜杠
+  function hasSpecialKong(melds) {
+    return (melds || []).some((m) => m.type === 'wind_kong' || m.type === 'xi_kong');
+  }
+
+  // 检查是否可吃（混牌不可参与吃牌）
+  function getChiOptions(hand, tileId, wildId = -1) {
+    if (tileId < 0 || tileId >= 27 || tileId === wildId) return [];
+    const pos = tileId % 9;
+    const suitBase = tileId - pos;
+    const has = (id) => id !== wildId && hand.includes(id);
+    const opts = [];
+    if (pos >= 2 && has(suitBase + pos - 2) && has(suitBase + pos - 1)) {
+      opts.push({
+        use: [suitBase + pos - 2, suitBase + pos - 1],
+        tiles: [suitBase + pos - 2, suitBase + pos - 1, tileId]
+      });
+    }
+    if (pos >= 1 && pos <= 7 && has(suitBase + pos - 1) && has(suitBase + pos + 1)) {
+      opts.push({
+        use: [suitBase + pos - 1, suitBase + pos + 1],
+        tiles: [suitBase + pos - 1, tileId, suitBase + pos + 1]
+      });
+    }
+    if (pos <= 6 && has(suitBase + pos + 1) && has(suitBase + pos + 2)) {
+      opts.push({
+        use: [suitBase + pos + 1, suitBase + pos + 2],
+        tiles: [tileId, suitBase + pos + 1, suitBase + pos + 2]
+      });
+    }
+    return opts;
+  }
+
+  // 检查手中是否可亮出 旋风杠(东西南北) 或 喜杠(中发白)
+  // 西阳台麻将：仅起手或首轮抓牌(isOpeningTurn)可亮出；中发白算明杠(1底分)，东西南北算暗杠(2底分)
+  function getSpecialKongOptions(hand, rulesetId, opts = {}) {
+    const cfg = RULESETS[rulesetId];
+    if (!cfg || !cfg.hasWindKong) return [];
+    if (cfg.openingSpecialKongOnly && !opts.isOpeningTurn) return [];
+    const list = [];
+    const wildId = opts.wildId !== undefined ? opts.wildId : -1;
+    const hasTile = (id) => id !== wildId && hand.includes(id);
+
+    if ([27, 28, 29, 30].every(hasTile)) {
+      list.push({
+        type: 'wind_kong',
+        label: rulesetId === 'xiyangtai' ? '🌪️ 东西南北(暗杠)' : '🌪️ 旋风杠',
+        tiles: [27, 28, 29, 30],
+        concealed: rulesetId === 'xiyangtai'
+      });
+    }
+    if ([31, 32, 33].every(hasTile)) {
+      list.push({
+        type: 'xi_kong',
+        label: rulesetId === 'xiyangtai' ? '🧧 中发白(明杠)' : '🧧 喜杠',
+        tiles: [31, 32, 33],
+        concealed: false
+      });
+    }
+    return list;
+  }
+
+  // 递归判断是否能组成全顺子/刻子面子，并返回刻子数量（用于沈阳有叉与辽阳三岔/四岔）
+  function searchMelds(counts, wilds, tripletCount) {
     let idx = -1;
     for (let i = 0; i < 34; i++) {
       if (counts[i] > 0) {
@@ -112,51 +266,47 @@
         break;
       }
     }
-    if (idx === -1) return wilds % 3 === 0;
+    if (idx === -1) {
+      if (wilds % 3 !== 0) return null;
+      const totalTriplets = tripletCount + Math.floor(wilds / 3);
+      return { ok: true, hasTriplet: totalTriplets > 0, tripletCount: totalTriplets };
+    }
+
+    let best = null;
 
     // 1. 刻子
     if (counts[idx] >= 3) {
       counts[idx] -= 3;
-      if (canFormMelds(counts, wilds)) {
-        counts[idx] += 3;
-        return true;
-      }
+      const r = searchMelds(counts, wilds, tripletCount + 1);
       counts[idx] += 3;
+      if (r && r.ok && (!best || r.tripletCount > best.tripletCount)) best = r;
     } else if (counts[idx] + wilds >= 3) {
       const needWild = 3 - counts[idx];
       const orig = counts[idx];
       counts[idx] = 0;
-      if (canFormMelds(counts, wilds - needWild)) {
-        counts[idx] = orig;
-        return true;
-      }
+      const r = searchMelds(counts, wilds - needWild, tripletCount + 1);
       counts[idx] = orig;
+      if (r && r.ok && (!best || r.tripletCount > best.tripletCount)) best = r;
     }
 
-    // 2. 顺子（同一花色内，且 posInSuit <= 6）
+    // 2. 顺子
     if (idx < 27 && idx % 9 <= 6) {
-      let needWild = 0;
       const take1 = counts[idx + 1] > 0 ? 1 : 0;
       const take2 = counts[idx + 2] > 0 ? 1 : 0;
-      if (!take1) needWild += 1;
-      if (!take2) needWild += 1;
+      const needWild = (1 - take1) + (1 - take2);
       if (wilds >= needWild) {
         counts[idx] -= 1;
         counts[idx + 1] -= take1;
         counts[idx + 2] -= take2;
-        if (canFormMelds(counts, wilds - needWild)) {
-          counts[idx] += 1;
-          counts[idx + 1] += take1;
-          counts[idx + 2] += take2;
-          return true;
-        }
+        const r = searchMelds(counts, wilds - needWild, tripletCount);
         counts[idx] += 1;
         counts[idx + 1] += take1;
         counts[idx + 2] += take2;
+        if (r && r.ok && (!best || r.tripletCount > best.tripletCount)) best = r;
       }
     }
 
-    return false;
+    return best;
   }
 
   function checkAllTriplets(counts, wilds) {
@@ -170,19 +320,21 @@
     return need <= wilds && (wilds - need) % 3 === 0;
   }
 
-  function canHu(hand, wildId = -1, dingqueSuit = null) {
-    if (hand.length % 3 !== 2) return false;
-    if (dingqueSuit && hand.some((id) => getSuit(id) === dingqueSuit)) return false;
+  /**
+   * 检查标准牌型结构（不校验地方门槛）
+   */
+  function checkBasicHuShape(hand, melds = [], wildId = -1, allowSevenPairs = true) {
+    if (hand.length % 3 !== 2) return null;
 
     const counts = new Array(34).fill(0);
     let wilds = 0;
     for (const id of hand) {
-      if (id === wildId) wilds += 1;
+      if (wildId >= 0 && id === wildId) wilds += 1;
       else if (id >= 0 && id < 34) counts[id] += 1;
     }
 
-    // 七对 / 龙七对判定
-    if (hand.length === 14) {
+    // 七对 / 龙七对
+    if (allowSevenPairs && hand.length === 14 && (melds || []).length === 0) {
       let odd = 0;
       let hasFour = false;
       for (let i = 0; i < 34; i++) {
@@ -190,49 +342,367 @@
         if (counts[i] === 4) hasFour = true;
       }
       if (odd <= wilds && (wilds - odd) % 2 === 0) {
-        return { hu: true, type: hasFour ? '龙七对' : '七小对', isPiao: false };
+        return { hu: true, type: hasFour ? '龙七对' : '七小对', isPiao: false, hasTripletInHand: false, tripletCount: 0, pairTile: -1 };
       }
     }
 
-    // 标准 3n + 2 判定（同时记录是否为纯刻子“飘胡/对对胡”）
+    const meldsHasChi = (melds || []).some((m) => m.type === 'chi');
+
+    // 标准 3n + 2（优先保留刻子最多的拆法）
+    let bestRes = null;
     for (let i = 0; i < 34; i++) {
       if (counts[i] >= 2) {
         counts[i] -= 2;
-        if (canFormMelds(counts, wilds)) {
-          const isPiao = checkAllTriplets(counts, wilds);
+        const r = searchMelds(counts, wilds, 0);
+        if (r && r.ok) {
+          const isPiao = !meldsHasChi && checkAllTriplets(counts, wilds);
           counts[i] += 2;
-          return { hu: true, type: isPiao ? '对对胡' : '标准胡', isPiao };
+          const res = { hu: true, type: isPiao ? '飘胡' : '标准胡', isPiao, hasTripletInHand: r.hasTriplet, tripletCount: r.tripletCount, pairTile: i };
+          if (!bestRes || (res.isPiao && !bestRes.isPiao) || res.tripletCount > bestRes.tripletCount) bestRes = res;
+          continue;
         }
         counts[i] += 2;
       } else if (counts[i] === 1 && wilds >= 1) {
         counts[i] -= 1;
-        if (canFormMelds(counts, wilds - 1)) {
-          const isPiao = checkAllTriplets(counts, wilds - 1);
+        const r = searchMelds(counts, wilds - 1, 0);
+        if (r && r.ok) {
+          const isPiao = !meldsHasChi && checkAllTriplets(counts, wilds - 1);
           counts[i] += 1;
-          return { hu: true, type: isPiao ? '对对胡' : '标准胡', isPiao };
+          const res = { hu: true, type: isPiao ? '飘胡' : '标准胡', isPiao, hasTripletInHand: r.hasTriplet, tripletCount: r.tripletCount, pairTile: i };
+          if (!bestRes || (res.isPiao && !bestRes.isPiao) || res.tripletCount > bestRes.tripletCount) bestRes = res;
+          continue;
         }
         counts[i] += 1;
       }
     }
 
-    if (wilds >= 2 && canFormMelds(counts, wilds - 2)) {
-      const isPiao = checkAllTriplets(counts, wilds - 2);
-      return { hu: true, type: isPiao ? '对对胡' : '标准胡', isPiao };
+    if (wilds >= 2) {
+      const r = searchMelds(counts, wilds - 2, 0);
+      if (r && r.ok) {
+        const isPiao = !meldsHasChi && checkAllTriplets(counts, wilds - 2);
+        const res = { hu: true, type: isPiao ? '飘胡' : '标准胡', isPiao, hasTripletInHand: r.hasTriplet, tripletCount: r.tripletCount, pairTile: -1 };
+        if (!bestRes || (res.isPiao && !bestRes.isPiao) || res.tripletCount > bestRes.tripletCount) bestRes = res;
+      }
     }
 
-    return false;
+    return bestRes;
   }
 
   /**
-   * 完整番数与倍数分析（兼顾 沈阳 / 辽阳 / 四川）
+   * 实时评估当前手牌在沈阳/辽阳规则下的胡牌门槛达成情况（用于 HUD 展示与校验）
    */
-  function analyzeWin(hand, melds, wildId, isSelfDraw, rulesetId = 'shenyang', tingCount = 2, dingqueSuit = null) {
-    const res = canHu(hand, wildId, dingqueSuit);
+  function getRuleStatus(hand, melds = [], rulesetId = 'shenyang', extra = {}) {
+    const allTiles = [...hand, ...getMeldTiles(melds)];
+    const suits = new Set(allTiles.map((id) => getSuit(id)));
+    const hasThreeSuits = suits.has('wan') && suits.has('tong') && suits.has('tiao');
+    const hasYJ = allTiles.some((id) => isYaoJiu(id));
+    const opened = hasOpenDoor(melds);
+    const specialKong = hasSpecialKong(melds);
+
+    // 叉：有碰/明暗杠，或手中有刻子，或有中发白对子/刻子，或有旋风杠/喜杠
+    const meldTriplet = (melds || []).some((m) => m.type === 'pong' || m.type === 'kong' || (!m.type && m.count >= 3));
+    const counts = new Array(34).fill(0);
+    for (const id of hand) if (id >= 0 && id < 34) counts[id] += 1;
+    const handTriplet = counts.some((c) => c >= 3);
+    const hasDragonPairOrMore = [31, 32, 33].some((d) => counts[d] >= 2) || (melds || []).some((m) => m.tile >= 31 && m.tile <= 33);
+    const hasCha = meldTriplet || handTriplet || hasDragonPairOrMore || specialKong;
+
+    if (rulesetId === 'shenyang') {
+      return [
+        { key: 'open', label: '开门', ok: opened },
+        { key: 'three', label: '三色全', ok: hasThreeSuits },
+        { key: 'yj', label: '带幺九', ok: hasYJ },
+        { key: 'cha', label: '有叉', ok: hasCha }
+      ];
+    }
+    if (rulesetId === 'liaoyang') {
+      const list = [
+        { key: 'open', label: '开门', ok: opened },
+        { key: 'three', label: '三色齐', ok: hasThreeSuits },
+        { key: 'yj', label: '带幺九', ok: hasYJ }
+      ];
+      if (extra.discardedHun) {
+        list.push({ key: 'ban', label: '误打混禁胡', ok: false });
+      }
+      return list;
+    }
+    if (rulesetId === 'xiyangtai') {
+      const nonWild = extra.wildId >= 0 ? allTiles.filter((id) => id !== extra.wildId) : allTiles;
+      const nwSuits = new Set(nonWild.map((id) => getSuit(id)));
+      const numSuits = ['wan', 'tong', 'tiao'].filter((s) => nwSuits.has(s)).length;
+      const isQingYiSe = numSuits === 1 && !nwSuits.has('honor');
+      const isThreeAll = numSuits === 3;
+      return [
+        { key: 'open', label: '开门(七对免)', ok: opened },
+        { key: 'suit', label: isQingYiSe ? '清一色' : '清一色/三门全', ok: isQingYiSe || isThreeAll }
+      ];
+    }
+    return [];
+  }
+
+  /**
+   * 完整胡牌判定（严格校验 沈阳 / 辽阳 / 四川 各自的地方门槛）
+   */
+  function canHu(hand, wildId = -1, dingqueSuit = null, opts = {}) {
+    const rulesetId = opts.rulesetId || 'shenyang';
+    const melds = opts.melds || [];
+    const allowSevenPairs = rulesetId !== 'shenyang';
+
+    if (dingqueSuit && hand.some((id) => getSuit(id) === dingqueSuit)) return false;
+
+    const shape = checkBasicHuShape(hand, melds, wildId, allowSevenPairs);
+    if (!shape) return false;
+
+    const allTiles = [...hand, ...getMeldTiles(melds)];
+
+    if (rulesetId === 'shenyang') {
+      // 1. 必须开门（吃/碰/明杠）
+      if (!hasOpenDoor(melds)) return false;
+
+      // 2. 必须三色全（飘胡可豁免三色全）
+      const suits = new Set(allTiles.map((id) => getSuit(id)));
+      const hasThreeSuits = suits.has('wan') && suits.has('tong') && suits.has('tiao');
+      if (!hasThreeSuits && !shape.isPiao) return false;
+
+      // 3. 必须带幺九（1/9或字牌）
+      const hasYJ = allTiles.some((id) => isYaoJiu(id));
+      if (!hasYJ) return false;
+
+      // 4. 必须有叉（刻子/杠；中发白将/刻或旋风杠/喜杠可免叉）
+      const meldTriplet = melds.some((m) => m.type === 'pong' || m.type === 'kong' || (!m.type && m.count >= 3));
+      const hasDragon = [31, 32, 33].some((d) => allTiles.filter((t) => t === d).length >= 2);
+      const hasCha = meldTriplet || shape.hasTripletInHand || shape.isPiao || hasDragon || hasSpecialKong(melds);
+      if (!hasCha) return false;
+    } else if (rulesetId === 'liaoyang') {
+      // 0. 误打混牌本局禁止胡牌
+      if (opts.discardedHun) return false;
+
+      const isSevenPairs = shape.type === '七小对' || shape.type === '龙七对';
+      const isHandOne = hand.length === 2;
+
+      // 1. 必须开门（吃/碰/明杠），仅七对可闭门胡
+      if (!hasOpenDoor(melds) && !isSevenPairs) return false;
+
+      // 2. 必须三色齐（万筒条都有），飘胡、手把一、七对可例外
+      const suits = new Set(allTiles.filter((id) => id !== wildId).map((id) => getSuit(id)));
+      const hasThreeSuits = suits.has('wan') && suits.has('tong') && suits.has('tiao');
+      if (!hasThreeSuits && !shape.isPiao && !isHandOne && !isSevenPairs) return false;
+
+      // 3. 幺九限制（1/9或字牌），七对、飘胡可缺
+      const hasYJ = allTiles.some((id) => isYaoJiu(id));
+      if (!hasYJ && !isSevenPairs && !shape.isPiao) return false;
+    } else if (rulesetId === 'xiyangtai') {
+      const isSevenPairs = shape.type === '七小对' || shape.type === '龙七对';
+      // 1. 不开门不能胡（除了七对）
+      if (!hasOpenDoor(melds) && !isSevenPairs) return false;
+
+      // 2. 只能清一色（纯单一花色无字牌）或者三门都有（万筒条全齐）
+      const nonWild = wildId >= 0 ? allTiles.filter((id) => id !== wildId) : allTiles;
+      const suits = new Set(nonWild.map((id) => getSuit(id)));
+      const hasHonor = suits.has('honor');
+      const numSuits = ['wan', 'tong', 'tiao'].filter((s) => suits.has(s)).length;
+      const isQingYiSe = numSuits === 1 && !hasHonor;
+      const isThreeAll = numSuits === 3;
+      if (!isQingYiSe && !isThreeAll) return false;
+    }
+
+    return shape;
+  }
+
+  /**
+   * 完整番数与倍数分析（正宗 沈阳 / 辽阳 / 西阳台 / 四川）
+   */
+  function analyzeWin(hand, melds, wildId, isSelfDraw, rulesetId = 'shenyang', tingCount = 2, dingqueSuit = null, extra = {}) {
+    const res = canHu(hand, wildId, dingqueSuit, { rulesetId, melds, discardedHun: extra.discardedHun });
     if (!res) return null;
 
-    const cfg = RULESETS[rulesetId] || RULESETS.shenyang;
+    // ==================== 西阳台麻将专属番型 + 独立杠分 ====================
+    if (rulesetId === 'xiyangtai') {
+      const tags = [];
+      let fan = 1; // 底番 1 番
+      const allTiles = [...hand, ...getMeldTiles(melds)];
+      const nonWild = wildId >= 0 ? allTiles.filter((id) => id !== wildId) : allTiles;
+      const suits = new Set(nonWild.map((id) => getSuit(id)));
+      const numSuits = ['wan', 'tong', 'tiao'].filter((s) => suits.has(s)).length;
+      const isQingYiSe = numSuits === 1 && !suits.has('honor');
+      const isSevenPairs = res.type === '七小对' || res.type === '龙七对';
+
+      if (isSelfDraw) {
+        tags.push('自摸 +1番');
+        fan += 1;
+      }
+      if (isQingYiSe) {
+        tags.push('清一色 翻番(×2)');
+        fan += 1;
+      }
+      if (res.isPiao) {
+        tags.push('全碰牌/碰碰胡 翻番(×2)');
+        fan += 1;
+      }
+      if (isSevenPairs) {
+        tags.push('七对 +1番');
+        fan += 1;
+      }
+
+      // 杠牌独立计算（不混入番数）：明杠(含中发白) 1底分(20豆)，暗杠(含东西南北) 2底分(40豆，多一倍)
+      let mingKongCnt = 0;
+      let anKongCnt = 0;
+      (melds || []).forEach((m) => {
+        if (m.type === 'xi_kong' || (m.type === 'kong' && !m.concealed)) mingKongCnt += 1;
+        else if (m.type === 'wind_kong' || (m.type === 'kong' && m.concealed)) anKongCnt += 1;
+      });
+      const kongCoins = mingKongCnt * 20 + anKongCnt * 40;
+      if (mingKongCnt > 0) tags.push(`明杠×${mingKongCnt} (+${mingKongCnt * 20}杠分)`);
+      if (anKongCnt > 0) tags.push(`暗杠×${anKongCnt} (+${anKongCnt * 40}杠分)`);
+      if (tags.length === 0) tags.push('平胡 1番');
+
+      const mult = Math.pow(2, Math.min(6, fan - 1));
+      const baseCoins = 40 * mult;
+      return {
+        fan,
+        mult,
+        tags,
+        baseCoins,
+        kongCoins,
+        coins: baseCoins + kongCoins
+      };
+    }
+
+    // ==================== 辽阳麻将专属 15 项番型叠加 + 宝分 ====================
+    if (rulesetId === 'liaoyang') {
+      const tags = [];
+      let fan = 1; // 底番 1 番
+      const allTiles = [...hand, ...getMeldTiles(melds)];
+      const isSevenPairs = res.type === '七小对' || res.type === '龙七对';
+
+      if (isSelfDraw) {
+        tags.push('自摸 +1番');
+        fan += 1;
+      } else {
+        tags.push('点炮 +1番');
+        fan += 1;
+      }
+
+      if (extra.isDealerInvolved) {
+        tags.push('庄家 +1番');
+        fan += 1;
+      }
+
+      if (!hasOpenDoor(melds)) {
+        tags.push('闭门 +1番');
+        fan += 1;
+      }
+
+      if (extra.isKongWin) {
+        tags.push('杠开 +1番');
+        fan += 1;
+      }
+
+      if (extra.isHaidi) {
+        tags.push('海底捞 +1番');
+        fan += 1;
+      }
+
+      // 四归一：手牌中四张相同未杠（不含混）
+      const handCounts = new Array(34).fill(0);
+      for (const id of hand) {
+        if (id >= 0 && id < 34 && id !== wildId) handCounts[id] += 1;
+      }
+      let siGuiYi = 0;
+      for (let i = 0; i < 34; i++) {
+        if (handCounts[i] === 4) siGuiYi += 1;
+      }
+      if (siGuiYi > 0) {
+        tags.push(`四归一${siGuiYi > 1 ? '×' + siGuiYi : ''} +${siGuiYi}番`);
+        fan += siGuiYi;
+      }
+
+      // 二八掌：手中 2 或 8 的对子（1番/个）
+      let erBaPairs = 0;
+      for (let s = 0; s < 3; s++) {
+        erBaPairs += Math.floor(handCounts[s * 9 + 1] / 2); // 2万/2筒/2条
+        erBaPairs += Math.floor(handCounts[s * 9 + 7] / 2); // 8万/8筒/8条
+      }
+      if (erBaPairs > 0) {
+        tags.push(`二八掌×${erBaPairs} +${erBaPairs}番`);
+        fan += erBaPairs;
+      }
+
+      // 鸡枪：手中或亮出的鸡枪牌（1番/个）
+      const jiQiang = extra.jiQiangTiles || [];
+      if (jiQiang.length > 0) {
+        const jqCount = allTiles.filter((id) => jiQiang.includes(id)).length;
+        if (jqCount > 0) {
+          tags.push(`鸡枪×${jqCount} +${jqCount}番`);
+          fan += jqCount;
+        }
+      }
+
+      // 三岔 (+1番) / 四岔 (+2番)：刻子/横牌总数（手牌刻子 + 碰/杠副露）
+      const meldTriplets = (melds || []).filter((m) => m.type === 'pong' || m.type === 'kong' || (!m.type && (m.count || 3) >= 3)).length;
+      const totalTriplets = (res.tripletCount || 0) + meldTriplets;
+      if (totalTriplets >= 4) {
+        tags.push('四岔 +2番');
+        fan += 2;
+      } else if (totalTriplets === 3) {
+        tags.push('三岔 +1番');
+        fan += 1;
+      }
+
+      if (res.isPiao) {
+        tags.push('飘胡 +1番');
+        fan += 1;
+      }
+
+      if (hand.length === 2) {
+        tags.push('手把一 +1番');
+        fan += 1;
+      }
+
+      if (isSevenPairs) {
+        tags.push('七对 +1番');
+        fan += 1;
+      }
+
+      // 大哥大：中发白有任意三张以上
+      const dragonTotal = allTiles.filter((id) => isDragon(id)).length;
+      if (dragonTotal >= 3) {
+        tags.push('大哥大 +1番');
+        fan += 1;
+      }
+
+      // 宝牌单独结算（不计入番数封顶；中3张算满宝额外加宝分）
+      let baoHits = 0;
+      let baoCoins = 0;
+      let isManBao = false;
+      if (extra.postWinBaoTile !== undefined && extra.postWinBaoTile >= 0) {
+        baoHits = allTiles.filter((id) => id === extra.postWinBaoTile).length;
+        if (baoHits >= 3) {
+          isManBao = true;
+          baoCoins = baoHits * 40 + 80; // 满宝额外奖励
+        } else if (baoHits > 0) {
+          baoCoins = baoHits * 40;
+        }
+      }
+
+      const mult = Math.pow(2, Math.min(6, fan - 1));
+      const baseCoins = 20 * mult;
+      return {
+        fan,
+        mult,
+        tags,
+        baseCoins,
+        baoTile: extra.postWinBaoTile !== undefined ? extra.postWinBaoTile : -1,
+        baoHits,
+        isManBao,
+        baoCoins,
+        coins: baseCoins + baoCoins
+      };
+    }
+
+    // ==================== 沈阳麻将 / 四川麻将 ====================
     const tags = [];
-    let fan = 1; // 基础 1 番
+    let fan = 1;
 
     if (isSelfDraw) {
       tags.push('自摸 +1番');
@@ -246,74 +716,70 @@
       tags.push('七小对 +2番');
       fan += 2;
     } else if (res.isPiao) {
-      tags.push(rulesetId === 'sichuan' ? '对对胡 +1番' : '飘胡 +2番');
-      fan += rulesetId === 'sichuan' ? 1 : 2;
+      if (rulesetId === 'sichuan') {
+        tags.push('对对胡 +1番');
+        fan += 1;
+      } else {
+        tags.push('飘胡 +2番');
+        fan += 2;
+        if (hand.length === 2) {
+          tags.push('手把一 +2番');
+          fan += 2;
+        }
+      }
     }
 
-    // 夹胡 / 独听（仅听 1 张牌时）
-    if (tingCount === 1 && rulesetId !== 'sichuan') {
+    // 夹胡 / 边张 / 单吊（沈阳仅听 1 张时加番）
+    if (tingCount === 1 && rulesetId === 'shenyang' && !(res.isPiao && hand.length === 2)) {
       tags.push('夹胡/单吊 +1番');
       fan += 1;
     }
 
-    // 金钩钓（单吊仅剩2张手牌且全是碰杠）
+    // 四川金钩钓
     if (hand.length === 2 && rulesetId === 'sichuan') {
       tags.push('金钩钓 +2番');
       fan += 2;
     }
 
-    // 清一色 / 混一色
-    const allTiles = [...hand];
-    for (const m of melds) {
-      for (let k = 0; k < m.count; k++) allTiles.push(m.tile);
-    }
-    const nonWild = allTiles.filter((id) => id !== wildId);
-    const suits = new Set(nonWild.map((id) => getSuit(id)));
-    const hasHonor = suits.has('honor');
-    const numSuits = ['wan', 'tong', 'tiao'].filter((s) => suits.has(s)).length;
-
-    if (numSuits === 1 && !hasHonor) {
-      tags.push('清一色 +2番');
-      fan += 2;
-    } else if (numSuits === 1 && hasHonor && rulesetId !== 'sichuan') {
-      tags.push('混一色 +1番');
-      fan += 1;
-    }
-
-    // 门清（无碰无明杠）
-    const hasOpenMeld = melds.some((m) => !m.concealed);
-    if (!hasOpenMeld && rulesetId === 'shenyang') {
-      tags.push('门清 +1番');
-      fan += 1;
-    }
-
-    // 辽阳/沈阳宝牌或福牌加番
-    if (cfg.hasWild && wildId >= 0) {
-      const wc = hand.filter((id) => id === wildId).length;
-      if (wc > 0) {
-        tags.push(`${rulesetId === 'liaoyang' ? '宝牌' : '福牌'}×${wc} +${wc}番`);
-        fan += wc;
+    // 清一色（四川支持；沈阳要求三色全，不计清一色）
+    if (rulesetId === 'sichuan') {
+      const allTiles = [...hand, ...getMeldTiles(melds)];
+      const suits = new Set(allTiles.map((id) => getSuit(id)));
+      const numSuits = ['wan', 'tong', 'tiao'].filter((s) => suits.has(s)).length;
+      if (numSuits === 1) {
+        tags.push('清一色 +2番');
+        fan += 2;
       }
     }
 
-    // 辽阳中发白喜牌刻子加番
-    if (rulesetId === 'liaoyang') {
+    // 旋风杠 / 喜杠 / 普通杠加番
+    const windKongs = (melds || []).filter((m) => m.type === 'wind_kong').length;
+    const xiKongs = (melds || []).filter((m) => m.type === 'xi_kong').length;
+    const normalKongs = (melds || []).filter((m) => m.type === 'kong' || (!m.type && m.count === 4)).length;
+    if (windKongs > 0) {
+      tags.push(`旋风杠×${windKongs} +${windKongs}番`);
+      fan += windKongs;
+    }
+    if (xiKongs > 0) {
+      tags.push(`喜杠×${xiKongs} +${xiKongs}番`);
+      fan += xiKongs;
+    }
+    if (normalKongs > 0) {
+      tags.push(`杠牌×${normalKongs} +${normalKongs}番`);
+      fan += normalKongs;
+    }
+
+    // 沈阳：手牌或副露含中发白刻子额外+1番
+    if (rulesetId === 'shenyang') {
       const dragonTriplet = [31, 32, 33].some((d) => {
         const inHand = hand.filter((id) => id === d).length >= 3;
-        const inMeld = melds.some((m) => m.tile === d);
+        const inMeld = (melds || []).some((m) => m.tile === d && (m.count || 3) >= 3);
         return inHand || inMeld;
       });
       if (dragonTriplet) {
-        tags.push('喜牌刻 +1番');
+        tags.push('箭牌刻 +1番');
         fan += 1;
       }
-    }
-
-    // 杠牌加番
-    const kongCount = melds.filter((m) => m.count === 4).length;
-    if (kongCount > 0) {
-      tags.push(`杠牌×${kongCount} +${kongCount}番`);
-      fan += kongCount;
     }
 
     if (tags.length === 0) tags.push('平胡 1番');
@@ -329,20 +795,21 @@
   /**
    * 听牌与每张听牌对应番数计算
    */
-  function getTingDetails(hand13, melds, wildId, rulesetId, dingqueSuit = null) {
+  function getTingDetails(hand13, melds, wildId, rulesetId, dingqueSuit = null, extra = {}) {
     if (hand13.length % 3 !== 1) return [];
     if (dingqueSuit && hand13.some((id) => getSuit(id) === dingqueSuit)) return [];
+    if (extra.discardedHun) return [];
 
     const cfg = RULESETS[rulesetId] || RULESETS.shenyang;
     const maxId = cfg.hasHonors ? 34 : 27;
     const rawWins = [];
     for (let t = 0; t < maxId; t++) {
       if (dingqueSuit && getSuit(t) === dingqueSuit) continue;
-      if (canHu([...hand13, t], wildId, dingqueSuit)) rawWins.push(t);
+      if (canHu([...hand13, t], wildId, dingqueSuit, { rulesetId, melds, discardedHun: extra.discardedHun })) rawWins.push(t);
     }
 
     return rawWins.map((t) => {
-      const info = analyzeWin([...hand13, t], melds, wildId, false, rulesetId, rawWins.length, dingqueSuit);
+      const info = analyzeWin([...hand13, t], melds, wildId, false, rulesetId, rawWins.length, dingqueSuit, extra);
       return {
         tileId: t,
         fan: info ? info.fan : 1,
@@ -362,7 +829,6 @@
   }
 
   function chooseAIDiscard(hand, melds, wildId, rulesetId, dingqueSuit = null) {
-    // 四川定缺：有缺门牌优先打出
     if (dingqueSuit) {
       const dq = hand.find((id) => getSuit(id) === dingqueSuit);
       if (dq !== undefined) return dq;
@@ -386,11 +852,20 @@
     }
     if (bestTile !== -1 && bestScore > 0) return bestTile;
 
-    // 评估孤张分值
     const counts = new Array(34).fill(0);
     for (const id of hand) {
       if (id >= 0 && id < 34) counts[id] += 1;
     }
+
+    // 沈阳麻将 AI 尽量保留三色与幺九
+    const allTiles = [...hand, ...getMeldTiles(melds)];
+    const suitCounts = { wan: 0, tong: 0, tiao: 0 };
+    allTiles.forEach((id) => {
+      const s = getSuit(id);
+      if (suitCounts[s] !== undefined) suitCounts[s] += 1;
+    });
+    const yjCount = allTiles.filter((id) => isYaoJiu(id)).length;
+
     let worst = hand.find((id) => id !== wildId);
     if (worst === undefined) return hand[0];
     let minVal = Infinity;
@@ -405,8 +880,12 @@
         if (pos < 8 && counts[id + 1] > 0) val += 10;
         if (pos > 1 && counts[id - 2] > 0) val += 4;
         if (pos < 7 && counts[id + 2] > 0) val += 4;
+        if ((rulesetId === 'shenyang' || rulesetId === 'liaoyang') && suitCounts[getSuit(id)] <= 2) val += 16;
       } else {
-        val -= 4;
+        val -= isDragon(id) ? 0 : 4;
+      }
+      if ((rulesetId === 'shenyang' || rulesetId === 'liaoyang') && isYaoJiu(id) && yjCount <= 2) {
+        val += 14;
       }
       if (val < minVal) {
         minVal = val;
@@ -421,8 +900,17 @@
     RULESETS,
     getTileName,
     getSuit,
+    isYaoJiu,
+    isDragon,
+    getNextTile,
+    getJiQiangTiles,
     createDeck,
     sortHand,
+    getMeldTiles,
+    hasOpenDoor,
+    getChiOptions,
+    getSpecialKongOptions,
+    getRuleStatus,
     canHu,
     analyzeWin,
     getTingDetails,
