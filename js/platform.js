@@ -40,7 +40,7 @@
 
       // 开启微信右上角转发菜单
       let sharePayloadGetter = () => ({
-        title: '🀄 来雀神小馆 1v1 搓一局可爱麻将！',
+        title: '🀄 来【饭饭碰碰屋】1v1 一起玩一局！',
         query: 'mode=duo'
       });
       try {

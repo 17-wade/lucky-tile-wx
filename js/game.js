@@ -1,9 +1,11 @@
 /**
- * 《雀神小馆：好运碰碰胡》主引擎
+ * 《饭饭碰碰屋》主引擎
  * 支持沈阳 / 辽阳 / 四川三大玩法，听牌番数实时计算、杠牌、定缺、血战到底与智能托管
  */
 (function (root) {
   const SAVE_KEY = 'lucky_tile_wx_save_v2';
+  const INITIAL_BEANS = 2000;
+  const ROUND_OPTIONS = [1, 4, 8, 12];
 
   const AI_PROFILES = [
     { name: '露露', avatar: '🐰' },
@@ -18,13 +20,21 @@
     const H = platform.logicalH;
 
     let save = platform.getStorage(SAVE_KEY) || {
-      beans: 360,
+      beans: INITIAL_BEANS,
       stars: 5,
       wins: 0,
       skin: 'emerald',
       ruleset: 'shenyang',
+      matchRounds: 4,
+      economyV3: true,
       muted: false
     };
+    if (!save.economyV3) {
+      save.beans = Math.max(Number(save.beans) || 0, INITIAL_BEANS);
+      save.economyV3 = true;
+    }
+    if (!ROUND_OPTIONS.includes(save.matchRounds)) save.matchRounds = 4;
+    if (save.ruleset === 'xiyangtai') save.ruleset = 'jiajiawan';
     if (!mj.RULESETS[save.ruleset]) save.ruleset = 'shenyang';
     audio.setMuted(Boolean(save.muted));
 
@@ -37,11 +47,12 @@
       ? Math.max(14, Math.ceil(platform.capsule.bottom) + 8)
       : 14;
 
-    let screen = 'menu'; // 'menu' | 'duo_lobby' | 'playing' | 'round_end'
+    let screen = 'menu'; // 'menu' | 'duo_lobby' | 'playing' | 'round_end' | 'match_end'
     let mode = 'duo'; // 'duo' | 'quad'
     let nextDealerIdx = -1;
     let showRulesModal = false;
     let rulesTab = save.ruleset;
+    let match = null;
     let round = null;
     let inviteRoom = null;
     let buttons = [];
@@ -65,13 +76,13 @@
       const cfg = mj.RULESETS[save.ruleset];
       if (inviteRoom) {
         return {
-          title: `🀄 来雀神小馆 1v1 搓一局【${cfg.name}】！房间号：${inviteRoom.code}`,
-          query: `mode=duo&room=${inviteRoom.code}&ruleset=${save.ruleset}&host=好友`
+          title: `🀄 来【饭饭碰碰屋】1v1 搓${save.matchRounds}局${cfg.name}！房间号：${inviteRoom.code}`,
+          query: `mode=duo&room=${inviteRoom.code}&ruleset=${save.ruleset}&rounds=${save.matchRounds}&host=好友`
         };
       }
       return {
-        title: `🀄 来雀神小馆一起搓【${cfg.name}】，好运碰碰胡！`,
-        query: `mode=duo&ruleset=${save.ruleset}`
+        title: `🀄 来【饭饭碰碰屋】一起玩${cfg.name}，好运连连！`,
+        query: `mode=duo&ruleset=${save.ruleset}&rounds=${save.matchRounds}`
       };
     }
 
@@ -87,10 +98,14 @@
 
     function openDuoLobby(opts = {}) {
       const code = opts.code || generateRoomCode();
-      if (opts.ruleset && mj.RULESETS[opts.ruleset]) {
-        save.ruleset = opts.ruleset;
-        persist();
+      const nextRule = opts.ruleset ? mj.normalizeRulesetId(opts.ruleset) : null;
+      if (nextRule && mj.RULESETS[nextRule]) {
+        save.ruleset = nextRule;
       }
+      if (opts.rounds && ROUND_OPTIONS.includes(Number(opts.rounds))) {
+        save.matchRounds = Number(opts.rounds);
+      }
+      persist();
       inviteRoom = {
         code,
         isHost: opts.isHost !== false,
@@ -125,6 +140,7 @@
       openDuoLobby({
         code: roomCode,
         ruleset: query.ruleset,
+        rounds: query.rounds,
         isHost: false,
         friendJoined: true,
         friendProfile: { name: hostName, avatar: '🐼' },
@@ -159,41 +175,162 @@
       seat.bubbleTimer = 2.4;
     }
 
-    // ==================== 开局发牌 ====================
-    function startRound(selectedMode, opts = {}) {
+    // ==================== 固定局数赛制初始化 & 单局发牌 ====================
+    function syncSeatBeansToMatch(seat) {
+      if (match && match.players[seat.idx]) {
+        match.players[seat.idx].beans = seat.beans;
+      }
+      if (seat.idx === 0 && (!round || !round.hotseat)) {
+        save.beans = seat.beans;
+        persist();
+      }
+    }
+
+    function transferBeans(fromSeat, toSeat, amount) {
+      const actual = Math.max(0, Math.min(fromSeat.beans, Math.round(amount)));
+      fromSeat.beans -= actual;
+      toSeat.beans += actual;
+      syncSeatBeansToMatch(fromSeat);
+      syncSeatBeansToMatch(toSeat);
+      return actual;
+    }
+
+    function startMatch(selectedMode, opts = {}) {
+      mode = selectedMode;
+      const seatCount = mode === 'duo' ? 2 : 4;
+      const hotseat = mode === 'duo' && Boolean(opts.hotseat);
+      const totalRounds = ROUND_OPTIONS.includes(Number(opts.totalRounds))
+        ? Number(opts.totalRounds)
+        : (save.matchRounds || 4);
+
+      if (!hotseat && save.beans < 500) {
+        save.beans = INITIAL_BEANS;
+        persist();
+      }
+      const p0Beans = hotseat ? INITIAL_BEANS : save.beans;
+
+      const players = [
+        {
+          idx: 0,
+          name: hotseat ? '玩家A' : '你',
+          avatar: '🦊',
+          isHuman: true,
+          initialBeans: p0Beans,
+          beans: p0Beans,
+          wins: 0,
+          selfDraws: 0,
+          chucks: 0
+        }
+      ];
+      if (mode === 'duo') {
+        const opp = hotseat ? { name: '玩家B', avatar: '🐼' } : (opts.opponent || AI_PROFILES[0]);
+        players.push({
+          idx: 1,
+          name: opp.name,
+          avatar: opp.avatar,
+          isHuman: hotseat,
+          initialBeans: INITIAL_BEANS,
+          beans: INITIAL_BEANS,
+          wins: 0,
+          selfDraws: 0,
+          chucks: 0
+        });
+      } else {
+        [AI_PROFILES[1], AI_PROFILES[0], AI_PROFILES[2]].forEach((prof, i) => {
+          players.push({
+            idx: i + 1,
+            name: prof.name,
+            avatar: prof.avatar,
+            isHuman: false,
+            initialBeans: INITIAL_BEANS,
+            beans: INITIAL_BEANS,
+            wins: 0,
+            selfDraws: 0,
+            chucks: 0
+          });
+        });
+      }
+
+      nextDealerIdx = -1;
+      match = {
+        mode,
+        ruleset: save.ruleset,
+        totalRounds,
+        currentRound: 1,
+        completedRounds: 0,
+        roomCode: opts.roomCode || null,
+        opponentProfile: opts.opponent || null,
+        hotseat,
+        players
+      };
+
+      startRound(selectedMode, opts, true);
+    }
+
+    function advanceNextRound() {
+      if (!match) {
+        startMatch(mode);
+        return;
+      }
+      if (match.currentRound >= match.totalRounds) {
+        screen = 'match_end';
+        return;
+      }
+      match.currentRound += 1;
+      startRound(match.mode, {
+        opponent: match.opponentProfile,
+        roomCode: match.roomCode,
+        hotseat: match.hotseat
+      }, true);
+    }
+
+    function startRound(selectedMode, opts = {}, withinMatch = false) {
+      if (!withinMatch || !match || match.mode !== selectedMode || match.ruleset !== save.ruleset) {
+        startMatch(selectedMode, opts);
+        return;
+      }
+
       mode = selectedMode;
       const cfg = mj.RULESETS[save.ruleset];
       const deck = mj.createDeck(save.ruleset);
       const seatCount = mode === 'duo' ? 2 : 4;
-      const hotseat = mode === 'duo' && Boolean(opts.hotseat);
+      const hotseat = match.hotseat;
 
       // 坐庄：首局随机定庄，后续连庄或下家上庄
       const dealerIdx = (nextDealerIdx >= 0 && nextDealerIdx < seatCount)
         ? nextDealerIdx
         : Math.floor(Math.random() * seatCount);
 
-      // 辽阳 / 西阳台麻将：翻1张牌，下张为混；辽阳额外有鸡枪与余16张黄庄
+      // 辽阳 / 贾家湾玩法：翻1张牌，下张为混；辽阳额外有鸡枪与余16张黄庄
       let flipTile = -1;
       let wildId = -1;
       let jiQiangTiles = [];
-      if (save.ruleset === 'liaoyang' || save.ruleset === 'xiyangtai') {
+      if (save.ruleset === 'liaoyang' || save.ruleset === 'jiajiawan') {
         flipTile = deck.pop();
         wildId = mj.getNextTile(flipTile);
         if (save.ruleset === 'liaoyang') jiQiangTiles = mj.getJiQiangTiles(flipTile);
       }
       const wallLimit = save.ruleset === 'liaoyang' ? 16 : 0;
 
-      const seats = [
-        { idx: 0, name: hotseat ? '玩家A' : '你', avatar: '🦊', isHuman: true, isDealer: dealerIdx === 0, beans: save.beans, hand: [], melds: [], discards: [], dingque: null, discardedHun: false, drawCount: 0, won: false, bubble: '', bubbleTimer: 0 }
-      ];
-      if (mode === 'duo') {
-        const opp = hotseat ? { name: '玩家B', avatar: '🐼' } : (opts.opponent || AI_PROFILES[0]);
-        seats.push({ idx: 1, name: opp.name, avatar: opp.avatar, isHuman: hotseat, isDealer: dealerIdx === 1, beans: 320, hand: [], melds: [], discards: [], dingque: null, discardedHun: false, drawCount: 0, won: false, bubble: '', bubbleTimer: 0 });
-      } else {
-        seats.push({ idx: 1, ...AI_PROFILES[1], isHuman: false, isDealer: dealerIdx === 1, beans: 280, hand: [], melds: [], discards: [], dingque: null, discardedHun: false, drawCount: 0, won: false, bubble: '', bubbleTimer: 0 });
-        seats.push({ idx: 2, ...AI_PROFILES[0], isHuman: false, isDealer: dealerIdx === 2, beans: 320, hand: [], melds: [], discards: [], dingque: null, discardedHun: false, drawCount: 0, won: false, bubble: '', bubbleTimer: 0 });
-        seats.push({ idx: 3, ...AI_PROFILES[2], isHuman: false, isDealer: dealerIdx === 3, beans: 300, hand: [], melds: [], discards: [], dingque: null, discardedHun: false, drawCount: 0, won: false, bubble: '', bubbleTimer: 0 });
-      }
+      const seats = match.players.map((mp, idx) => ({
+        idx,
+        name: mp.name,
+        avatar: mp.avatar,
+        isHuman: mp.isHuman,
+        isDealer: dealerIdx === idx,
+        roundStartBeans: mp.beans,
+        beans: mp.beans,
+        hand: [],
+        melds: [],
+        discards: [],
+        dingque: null,
+        discardedHun: false,
+        drawCount: 0,
+        justDrew: false,
+        won: false,
+        bubble: '',
+        bubbleTimer: 0
+      }));
 
       for (let s = 0; s < seatCount; s++) {
         for (let k = 0; k < 13; k++) {
@@ -205,26 +342,27 @@
         seats[s].hand = mj.sortHand(seats[s].hand, wildId, seats[s].dingque);
       }
 
-      const roomTag = opts.roomCode ? ` · 房#${opts.roomCode}` : '';
-      let startBanner = `✨ ${cfg.name}${roomTag} · 开局大吉！`;
+      const roundTag = `第${match.currentRound}/${match.totalRounds}局`;
+      const roomTag = match.roomCode ? ` · 房#${match.roomCode}` : '';
+      let startBanner = `✨ ${roundTag} · ${cfg.name}${roomTag} · 开局大吉！`;
       if (save.ruleset === 'shenyang') {
-        startBanner = `🀄 沈阳麻将${roomTag} · 庄:${seats[dealerIdx].name} · 胡牌需【开门+三色全+带幺九+有叉】`;
+        startBanner = `🀄 ${roundTag} · 沈阳${roomTag} · 庄:${seats[dealerIdx].name} · 需【开门+三色全+带幺九+有叉】`;
       } else if (save.ruleset === 'liaoyang') {
         const jqStr = jiQiangTiles.length === 2
           ? ` 鸡枪:${mj.getTileName(jiQiangTiles[0])}/${mj.getTileName(jiQiangTiles[1])}`
           : '';
-        startBanner = `🀄 辽阳${roomTag} · 庄:${seats[dealerIdx].name} · 翻${mj.getTileName(flipTile)}→混【${mj.getTileName(wildId)}】${jqStr}`;
-      } else if (save.ruleset === 'xiyangtai') {
-        startBanner = `🀄 西阳台${roomTag} · 庄:${seats[dealerIdx].name} · 翻${mj.getTileName(flipTile)}→混【${mj.getTileName(wildId)}】· 仅清一色/三门全`;
+        startBanner = `🀄 ${roundTag} · 辽阳${roomTag} · 庄:${seats[dealerIdx].name} · 翻${mj.getTileName(flipTile)}→混【${mj.getTileName(wildId)}】${jqStr}`;
+      } else if (save.ruleset === 'jiajiawan') {
+        startBanner = `🀄 ${roundTag} · 贾家湾${roomTag} · 庄:${seats[dealerIdx].name} · 翻${mj.getTileName(flipTile)}→混【${mj.getTileName(wildId)}】`;
       } else if (cfg.needDingque) {
-        startBanner = `🌶️ ${cfg.name}${roomTag} · 请先选择本局定缺花色`;
+        startBanner = `🌶️ ${roundTag} · ${cfg.name}${roomTag} · 请先选择本局定缺花色`;
       }
 
       const initViewSeat = hotseat ? dealerIdx : 0;
       round = {
         ruleset: save.ruleset,
-        roomCode: opts.roomCode || null,
-        opponentProfile: opts.opponent || null,
+        roomCode: match.roomCode,
+        opponentProfile: match.opponentProfile,
         hotseat,
         viewSeat: initViewSeat,
         activeHumanSeat: initViewSeat,
@@ -234,6 +372,7 @@
         wildId,
         jiQiangTiles,
         wallLimit,
+        roundCounted: false,
         lastActionWasKong: false,
         wall: deck,
         seats,
@@ -303,10 +442,11 @@
       }
       const seat = round.seats[seatIdx];
       const tile = round.wall.pop();
+      // 抓牌后暂放手牌末尾（不立刻归入牌堆排序），待打出一张牌后再自动归位排序
       seat.hand.push(tile);
+      seat.justDrew = true;
       seat.drawCount = (seat.drawCount || 0) + 1;
       round.lastActionWasKong = Boolean(fromKong);
-      seat.hand = mj.sortHand(seat.hand, round.wildId, seat.dingque);
       if (!silent && seat.isHuman) audio.draw();
 
       if (seat.isHuman) {
@@ -324,6 +464,8 @@
       const seat = round.seats[seatIdx];
       const tileId = seat.hand[tileIdx];
       seat.hand.splice(tileIdx, 1);
+      seat.justDrew = false;
+      // 打完牌后，将保留的新摸牌自动归入牌堆排序
       seat.hand = mj.sortHand(seat.hand, round.wildId, seat.dingque);
       seat.discards.push(tileId);
       round.lastDiscard = { tileId, fromSeat: seatIdx };
@@ -370,8 +512,8 @@
         }
       }
 
-      // 沈阳/辽阳/西阳台麻将：让未开门的 AI 也能合法碰牌开门（混牌不可碰）
-      if ((round.ruleset === 'shenyang' || round.ruleset === 'liaoyang' || round.ruleset === 'xiyangtai') && tileId !== round.wildId) {
+      // 沈阳/辽阳/贾家湾玩法：让未开门的 AI 能合法碰牌或吃牌开门（混牌不可吃碰）
+      if ((round.ruleset === 'shenyang' || round.ruleset === 'liaoyang' || round.ruleset === 'jiajiawan') && tileId !== round.wildId) {
         for (let step = 1; step < round.seats.length; step++) {
           const sIdx = (seatIdx + step) % round.seats.length;
           const ai = round.seats[sIdx];
@@ -390,6 +532,28 @@
             round.phase = 'ai_think';
             round.aiTimer = 0.5;
             return;
+          }
+        }
+        if (cfg.canChi) {
+          const nextIdx = (seatIdx + 1) % round.seats.length;
+          const nextAi = round.seats[nextIdx];
+          if (nextAi && !nextAi.isHuman && !nextAi.won && !mj.hasOpenDoor(nextAi.melds)) {
+            const chiOpts = mj.getChiOptions(nextAi.hand, tileId, round.wildId);
+            if (chiOpts.length > 0) {
+              const co = chiOpts[0];
+              seat.discards.pop();
+              co.use.forEach((u) => {
+                const idx = nextAi.hand.indexOf(u);
+                if (idx >= 0) nextAi.hand.splice(idx, 1);
+              });
+              nextAi.melds.push({ type: 'chi', tile: tileId, count: 3, tiles: [...co.tiles], concealed: false });
+              audio.pong();
+              setBubble(nextAi, `🍃 吃${mj.getTileName(tileId)}开门!`);
+              round.turn = nextIdx;
+              round.phase = 'ai_think';
+              round.aiTimer = 0.5;
+              return;
+            }
           }
         }
       }
@@ -430,36 +594,40 @@
       // 坐庄流转：庄家胡连庄，闲家胡下家上庄
       nextDealerIdx = seat.isDealer ? round.dealerIdx : (round.dealerIdx + 1) % round.seats.length;
 
-      // 辽阳结算：点炮包三家 + 掉底不负分；其他玩法直接加豆
-      let netWinCoins = win.coins;
+      // 全玩法真实零和豆数结算（胡牌豆由输家支付，不再凭空暴涨；贾家湾杠分已在开杠时独立实时结算）
+      const cfg = mj.RULESETS[round.ruleset];
+      const unitStake = (round.ruleset === 'jiajiawan' && win.baseCoins !== undefined)
+        ? win.baseCoins
+        : win.coins;
+      const payers = round.seats.filter((s) => s.idx !== seat.idx && (!cfg.bloodBattle || !s.won));
+      const activeOthers = payers.length > 0 ? payers : round.seats.filter((s) => s.idx !== seat.idx);
+
+      let netWinCoins = 0;
       let settlementNote = '';
-      if (round.ruleset === 'liaoyang') {
-        const others = round.seats.filter((s) => s.idx !== seat.idx);
-        if (!isSelfDraw && fromSeatIdx >= 0) {
-          const payer = round.seats[fromSeatIdx];
-          const shouldPay = win.coins * others.length;
-          const actualPay = Math.min(payer.beans, shouldPay);
-          payer.beans -= actualPay;
-          if (payer.isHuman) { save.beans = payer.beans; persist(); }
-          netWinCoins = actualPay;
+      if (!isSelfDraw && fromSeatIdx >= 0) {
+        const payer = round.seats[fromSeatIdx];
+        if (match && match.players[payer.idx]) match.players[payer.idx].chucks += 1;
+        if (round.ruleset === 'liaoyang') {
+          const shouldPay = unitStake * activeOthers.length;
+          netWinCoins = transferBeans(payer, seat, shouldPay);
           const dropped = payer.beans === 0 ? '（已掉底）' : '';
-          settlementNote = `点炮包${others.length}家 · ${payer.name}赔付 ${actualPay}豆${dropped}`;
+          settlementNote = `点炮包${activeOthers.length}家 · ${payer.name}赔付 ${netWinCoins}豆${dropped}`;
         } else {
-          let totalPaid = 0;
-          others.forEach((p) => {
-            const actualPay = Math.min(p.beans, win.coins);
-            p.beans -= actualPay;
-            if (p.isHuman) { save.beans = p.beans; persist(); }
-            totalPaid += actualPay;
-          });
-          netWinCoins = totalPaid;
-          settlementNote = `自摸${others.length}家各付 · 共赢 ${totalPaid}豆`;
+          netWinCoins = transferBeans(payer, seat, unitStake);
+          settlementNote = `${payer.name} 点炮赔付 · 本局胡牌 +${netWinCoins}豆`;
         }
+      } else {
+        activeOthers.forEach((p) => {
+          netWinCoins += transferBeans(p, seat, unitStake);
+        });
+        settlementNote = `自摸 ${activeOthers.length}家各付${unitStake}豆 · 共赢 +${netWinCoins}豆`;
       }
 
-      seat.beans += netWinCoins;
-      if (seat.isHuman) {
-        save.beans = seat.beans;
+      if (match && match.players[seat.idx]) {
+        match.players[seat.idx].wins += 1;
+        if (isSelfDraw) match.players[seat.idx].selfDraws += 1;
+      }
+      if (seat.idx === 0 && !round.hotseat) {
         save.stars += 1;
         save.wins += 1;
         persist();
@@ -474,9 +642,12 @@
         settlementNote
       });
 
-      const cfg = mj.RULESETS[round.ruleset];
       const activeLeft = round.seats.filter((s) => !s.won).length;
       if (!cfg.bloodBattle || activeLeft <= 1) {
+        if (!round.roundCounted && match) {
+          match.completedRounds += 1;
+          round.roundCounted = true;
+        }
         round.winResult = round.winners[0];
         screen = 'round_end';
       } else {
@@ -511,6 +682,8 @@
         const idx = me.hand.indexOf(u);
         if (idx >= 0) me.hand.splice(idx, 1);
       });
+      me.justDrew = false;
+      me.hand = mj.sortHand(me.hand, round.wildId, me.dingque);
       me.melds.push({ type: 'chi', tile: tileId, count: 3, tiles: [...chiOpt.tiles], concealed: false });
       audio.pong();
       setBubble(me, `🍃 吃 ${mj.getTileName(tileId)}!`);
@@ -522,7 +695,8 @@
     function executeHumanPongOrKong(isKong) {
       const me = round.seats[round.activeHumanSeat];
       const { tileId, fromSeat } = round.lastDiscard;
-      round.seats[fromSeat].discards.pop();
+      const discarder = round.seats[fromSeat];
+      discarder.discards.pop();
       const need = isKong ? 3 : 2;
       let removed = 0;
       me.hand = me.hand.filter((id) => {
@@ -532,6 +706,8 @@
         }
         return true;
       });
+      me.justDrew = false;
+      me.hand = mj.sortHand(me.hand, round.wildId, me.dingque);
       const count = isKong ? 4 : 3;
       me.melds.push({
         type: isKong ? 'kong' : 'pong',
@@ -542,15 +718,15 @@
       });
       if (isKong) audio.kong();
       else audio.pong();
-      const kongReward = (round.ruleset === 'liaoyang' || round.ruleset === 'xiyangtai') ? 20 : 30; // 明杠1底分(20豆)
-      setBubble(me, isKong ? `⚡ 明杠 +${kongReward}豆!` : '✨ 碰！');
 
       if (isKong) {
-        me.beans += kongReward;
-        if (me.idx === 0) { save.beans = me.beans; persist(); }
+        const kongUnit = 8; // 明杠由点杠家赔付 8 豆
+        const got = transferBeans(discarder, me, kongUnit);
+        setBubble(me, `⚡ 明杠 +${got}豆!`);
         round.turn = me.idx;
         drawForSeat(me.idx, false, true);
       } else {
+        setBubble(me, '✨ 碰！');
         round.turn = me.idx;
         round.phase = 'player_discard';
         round.selectedTileIdx = -1;
@@ -563,6 +739,8 @@
         const idx = me.hand.indexOf(t);
         if (idx >= 0) me.hand.splice(idx, 1);
       });
+      me.justDrew = false;
+      me.hand = mj.sortHand(me.hand, round.wildId, me.dingque);
       const isAnKong = Boolean(opt.concealed);
       me.melds.push({
         type: opt.type,
@@ -571,12 +749,14 @@
         tiles: [...opt.tiles],
         concealed: isAnKong
       });
-      const reward = round.ruleset === 'xiyangtai' ? (isAnKong ? 40 : 20) : 35;
-      me.beans += reward;
-      if (me.idx === 0) { save.beans = me.beans; persist(); }
+      const perOpp = round.ruleset === 'jiajiawan' ? (isAnKong ? 8 : 4) : 6;
+      let totalGot = 0;
+      round.seats.forEach((s) => {
+        if (s.idx !== me.idx && !s.won) totalGot += transferBeans(s, me, perOpp);
+      });
       audio.kong();
-      setBubble(me, `${opt.label} +${reward}豆!`);
-      round.bannerText = `⚡ ${me.name} 亮出 ${opt.label}（独立杠分 +${reward}豆）并补牌！`;
+      setBubble(me, `${opt.label} +${totalGot}豆!`);
+      round.bannerText = `⚡ ${me.name} 亮出 ${opt.label}（各家付${perOpp}豆 · 共+${totalGot}豆）并补牌！`;
       round.bannerTimer = 3.2;
       drawForSeat(me.idx, false, true);
     }
@@ -594,29 +774,38 @@
     function executeConcealedKong(tileId) {
       const me = round.seats[round.activeHumanSeat];
       me.hand = me.hand.filter((id) => id !== tileId);
+      me.justDrew = false;
+      me.hand = mj.sortHand(me.hand, round.wildId, me.dingque);
       me.melds.push({ type: 'kong', tile: tileId, count: 4, tiles: [tileId, tileId, tileId, tileId], concealed: true });
-      me.beans += 40; // 暗杠2底分(40豆，比明杠多一倍)
-      if (me.idx === 0) { save.beans = me.beans; persist(); }
+      const perOpp = 8; // 暗杠在场其余各家赔付 8 豆
+      let totalGot = 0;
+      round.seats.forEach((s) => {
+        if (s.idx !== me.idx && !s.won) totalGot += transferBeans(s, me, perOpp);
+      });
       audio.kong();
-      setBubble(me, '⚡ 暗杠 +40豆!');
+      setBubble(me, `⚡ 暗杠 +${totalGot}豆!`);
       drawForSeat(me.idx, false, true);
     }
 
     function finishRoundDraw() {
-      // 黄庄：庄家连庄
-      if (round) nextDealerIdx = round.dealerIdx;
+      // 黄庄：庄家连庄，零和结算不凭空增减豆
+      if (round) {
+        nextDealerIdx = round.dealerIdx;
+        if (!round.roundCounted && match) {
+          match.completedRounds += 1;
+          round.roundCounted = true;
+        }
+      }
       if (round.winners.length > 0) {
         round.winResult = round.winners[0];
       } else {
         audio.drawRound();
-        save.beans += 25;
-        persist();
         round.winResult = {
           isDraw: true,
-          coins: 25,
+          coins: 0,
           drawReason: round.ruleset === 'liaoyang'
             ? `剩余 ${round.wall.length} 张触发黄庄（底线 ${round.wallLimit} 张），庄家连庄！`
-            : '牌墙摸空，和气收场！'
+            : '牌墙摸空，和气荒庄（本局各家豆数不变）！'
         };
       }
       screen = 'round_end';
@@ -728,6 +917,7 @@
         if (round && round.phase === 'dingque') drawDingqueOverlay();
         if (round && round.hotseat && round.handoffTarget >= 0 && screen === 'playing') drawHandoffOverlay();
         if (screen === 'round_end') drawRoundEndModal(skin);
+        if (screen === 'match_end') drawMatchEndModal();
       }
 
       if (showRulesModal) drawRulesModal();
@@ -749,8 +939,8 @@
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#fde68a';
-      ctx.font = '700 15px sans-serif';
-      ctx.fillText('🀄 雀神小馆 · 可爱地方麻将', 36, 36);
+      ctx.font = '800 17px sans-serif';
+      ctx.fillText('🀄 饭饭碰碰屋', 36, 36);
 
       // 规则说明按钮（避开微信右上角胶囊）
       const rulesBtnW = 84;
@@ -782,20 +972,20 @@
       ctx.font = '700 12.5px sans-serif';
       ctx.fillText(`🪙 ${save.beans}   ⭐ ${save.stars}   🏆 ${save.wins}`, soundBtnX - 14, 36);
 
-      // 展示写实 3D 万/一筒大饼/幺鸡/發 4张招牌麻将
-      [0, 9, 18, 32].forEach((tid, idx) => {
-        render.drawTile(ctx, tid, W / 2 - 124 + idx * 64, 68, 54, 74, {
+      // 展示写实 3D 万/一筒大饼/锦羽幺鸡/雕花八条/發 5张招牌麻将
+      [0, 9, 18, 25, 32].forEach((tid, idx) => {
+        render.drawTile(ctx, tid, W / 2 - 162 + idx * 67, 60, 56, 78, {
           lipColor: skin.tileLip
         });
       });
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.font = '800 23px sans-serif';
-      ctx.fillText('选择地方玩法 · 轻松搓一局', W / 2, 162);
+      ctx.font = '800 22px sans-serif';
+      ctx.fillText('选择地方玩法 · 轻松搓一局', W / 2, 158);
 
       // 4大地方玩法选择卡片（单排4列自适应）
-      const ruleKeys = ['shenyang', 'liaoyang', 'xiyangtai', 'sichuan'];
+      const ruleKeys = ['shenyang', 'liaoyang', 'jiajiawan', 'sichuan'];
       const rCardW = 216;
       const rGap = 12;
       const rStartX = (W - (rCardW * 4 + rGap * 3)) / 2;
@@ -803,14 +993,14 @@
       ruleKeys.forEach((rk, i) => {
         const cfg = mj.RULESETS[rk];
         const cx = rStartX + i * (rCardW + rGap);
-        const cy = 186;
+        const cy = 176;
         const selected = save.ruleset === rk;
         render.fillRR(
           ctx,
           cx,
           cy,
           rCardW,
-          108,
+          106,
           15,
           selected ? 'rgba(30, 41, 59, 0.94)' : 'rgba(15, 23, 42, 0.72)',
           selected ? '#fde047' : 'rgba(255,255,255,0.2)',
@@ -819,26 +1009,26 @@
         ctx.textAlign = 'left';
         ctx.fillStyle = selected ? '#fde047' : '#f8fafc';
         ctx.font = '800 15px sans-serif';
-        ctx.fillText(`${selected ? '✅ ' : ''}${cfg.name}`, cx + 12, cy + 23);
+        ctx.fillText(`${selected ? '✅ ' : ''}${cfg.name}`, cx + 12, cy + 22);
 
         ctx.fillStyle = '#7dd3fc';
         ctx.font = '700 10.5px sans-serif';
-        ctx.fillText(cfg.tag, cx + 12, cy + 43);
+        ctx.fillText(cfg.tag, cx + 12, cy + 42);
 
         ctx.fillStyle = '#cbd5e1';
         ctx.font = '500 10.5px sans-serif';
         const line1 = cfg.desc.slice(0, 18);
         const line2 = cfg.desc.slice(18, 36);
         const line3 = cfg.desc.slice(36, 54);
-        ctx.fillText(line1, cx + 12, cy + 64);
-        ctx.fillText(line2, cx + 12, cy + 80);
-        if (line3) ctx.fillText(line3, cx + 12, cy + 96);
+        ctx.fillText(line1, cx + 12, cy + 62);
+        ctx.fillText(line2, cx + 12, cy + 78);
+        if (line3) ctx.fillText(line3, cx + 12, cy + 94);
 
         buttons.push({
           x: cx,
           y: cy,
           w: rCardW,
-          h: 108,
+          h: 106,
           onTap: () => {
             save.ruleset = rk;
             audio.tileTap();
@@ -847,29 +1037,58 @@
         });
       });
 
+      // 固定开局局数选择栏
+      const roundBarY = 296;
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 13px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('🎯 房间局数：', W / 2 - 148, roundBarY + 16);
+
+      const roundLabels = { 1: '1局 (速战)', 4: '4局 (一圈)', 8: '8局 (畅玩)', 12: '12局 (尽兴)' };
+      ROUND_OPTIONS.forEach((rc, idx) => {
+        const bx = W / 2 - 138 + idx * 102;
+        const active = save.matchRounds === rc;
+        render.fillRR(ctx, bx, roundBarY, 94, 32, 11, active ? '#38bdf8' : 'rgba(15, 23, 42, 0.76)', active ? '#ffffff' : 'rgba(255,255,255,0.22)', 1.3);
+        ctx.fillStyle = active ? '#0f172a' : '#f8fafc';
+        ctx.font = '700 11.5px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(roundLabels[rc], bx + 47, roundBarY + 16.5);
+        buttons.push({
+          x: bx,
+          y: roundBarY,
+          w: 94,
+          h: 32,
+          onTap: () => {
+            save.matchRounds = rc;
+            audio.tileTap();
+            persist();
+          }
+        });
+      });
+
       // 2个开局模式按钮
       const modes = [
-        { id: 'duo', label: '💞 1v1 邀请好友开房', col: '#ec4899', x: W / 2 - 240 },
-        { id: 'quad', label: '🏠 四人欢聚桌 (碰杠胡血战)', col: '#f59e0b', x: W / 2 + 20 }
+        { id: 'duo', label: `💞 1v1 邀请好友 (${save.matchRounds}局)`, col: '#ec4899', x: W / 2 - 246, w: 230 },
+        { id: 'quad', label: `🏠 四人欢聚桌 (开 ${save.matchRounds} 局)`, col: '#f59e0b', x: W / 2 + 16, w: 230 }
       ];
       modes.forEach((m) => {
-        render.fillRR(ctx, m.x, 314, 220, 52, 20, m.col, '#ffffff', 1.6);
+        render.fillRR(ctx, m.x, 342, m.w, 50, 20, m.col, '#ffffff', 1.6);
         ctx.fillStyle = '#ffffff';
         ctx.font = '800 14.5px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(m.label, m.x + 110, 340.5);
+        ctx.fillText(m.label, m.x + m.w / 2, 367.5);
         buttons.push({
           x: m.x,
-          y: 314,
-          w: 220,
-          h: 52,
+          y: 342,
+          w: m.w,
+          h: 50,
           onTap: () => {
             if (m.id === 'duo') {
               audio.button();
               openDuoLobby();
             } else {
               audio.pong();
-              startRound('quad');
+              startMatch('quad', { totalRounds: save.matchRounds });
             }
           }
         });
@@ -879,18 +1098,18 @@
       ctx.fillStyle = '#e2e8f0';
       ctx.font = '600 13px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('🏡 包厢主题：', W / 2 - 205, 422);
+      ctx.fillText('🏡 包厢主题：', W / 2 - 205, 430);
 
       render.TABLE_SKINS.forEach((sk, idx) => {
         const bx = W / 2 - 130 + idx * 126;
         const active = save.skin === sk.id;
-        render.fillRR(ctx, bx, 405, 116, 34, 12, active ? '#fde047' : 'rgba(15, 23, 42, 0.72)', active ? '#ffffff' : 'rgba(255,255,255,0.2)', 1.4);
+        render.fillRR(ctx, bx, 413, 116, 34, 12, active ? '#fde047' : 'rgba(15, 23, 42, 0.72)', active ? '#ffffff' : 'rgba(255,255,255,0.2)', 1.4);
         ctx.fillStyle = active ? '#0f172a' : '#f8fafc';
         ctx.font = '700 12px sans-serif';
-        ctx.fillText(sk.name, bx + 58, 422.5);
+        ctx.fillText(sk.name, bx + 58, 430.5);
         buttons.push({
           x: bx,
-          y: 405,
+          y: 413,
           w: 116,
           h: 34,
           onTap: () => { save.skin = sk.id; audio.tileTap(); persist(); }
@@ -981,27 +1200,53 @@
         }
       });
 
-      // 玩法快速切换栏（4大玩法）
+      // 玩法 + 局数快速切换栏（同排展示）
       ctx.textAlign = 'left';
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = '600 12.5px sans-serif';
-      ctx.fillText('当前玩法：', px + 26, py + 76);
+      ctx.font = '600 12px sans-serif';
+      ctx.fillText('玩法：', px + 24, py + 76);
 
-      ['shenyang', 'liaoyang', 'xiyangtai', 'sichuan'].forEach((rk, idx) => {
-        const rx = px + 96 + idx * 108;
+      ['shenyang', 'liaoyang', 'jiajiawan', 'sichuan'].forEach((rk, idx) => {
+        const rx = px + 66 + idx * 94;
         const active = save.ruleset === rk;
-        render.fillRR(ctx, rx, py + 61, 100, 30, 11, active ? '#fde047' : 'rgba(30, 41, 59, 0.9)', active ? '#ffffff' : 'rgba(255,255,255,0.2)', 1.2);
+        render.fillRR(ctx, rx, py + 61, 88, 30, 10, active ? '#fde047' : 'rgba(30, 41, 59, 0.9)', active ? '#ffffff' : 'rgba(255,255,255,0.2)', 1.2);
         ctx.textAlign = 'center';
         ctx.fillStyle = active ? '#0f172a' : '#e2e8f0';
-        ctx.font = '700 11.5px sans-serif';
-        ctx.fillText(mj.RULESETS[rk].name, rx + 50, py + 76.5);
+        ctx.font = '700 11px sans-serif';
+        ctx.fillText(mj.RULESETS[rk].name, rx + 44, py + 76.5);
         buttons.push({
           x: rx,
           y: py + 61,
-          w: 100,
+          w: 88,
           h: 30,
           onTap: () => {
             save.ruleset = rk;
+            audio.tileTap();
+            persist();
+          }
+        });
+      });
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 12px sans-serif';
+      ctx.fillText('局数：', px + 458, py + 76);
+
+      ROUND_OPTIONS.forEach((rc, idx) => {
+        const bx = px + 500 + idx * 59;
+        const active = save.matchRounds === rc;
+        render.fillRR(ctx, bx, py + 61, 53, 30, 10, active ? '#38bdf8' : 'rgba(30, 41, 59, 0.9)', active ? '#ffffff' : 'rgba(255,255,255,0.2)', 1.2);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = active ? '#0f172a' : '#e2e8f0';
+        ctx.font = '700 11px sans-serif';
+        ctx.fillText(`${rc}局`, bx + 26.5, py + 76.5);
+        buttons.push({
+          x: bx,
+          y: py + 61,
+          w: 53,
+          h: 30,
+          onTap: () => {
+            save.matchRounds = rc;
             audio.tileTap();
             persist();
           }
@@ -1086,29 +1331,29 @@
           onTap: triggerWeChatInvite
         },
         {
-          label: '🤝 同屏 1v1 双人测试',
+          label: `🤝 同屏 1v1 (${save.matchRounds}局)`,
           bg: '#ec4899',
           stroke: '#fbcfe8',
           fg: '#ffffff',
           w: 214,
-          onTap: () => startRound('duo', { hotseat: true, roomCode: inviteRoom.code })
+          onTap: () => startMatch('duo', { hotseat: true, roomCode: inviteRoom.code, totalRounds: save.matchRounds })
         },
         inviteRoom.friendJoined
           ? {
-              label: '▶ 开始 1v1 对局',
+              label: `▶ 开始 ${save.matchRounds} 局对局`,
               bg: '#f59e0b',
               stroke: '#fef08a',
               fg: '#0f172a',
               w: 186,
-              onTap: () => startRound('duo', { opponent: inviteRoom.friendProfile, roomCode: inviteRoom.code })
+              onTap: () => startMatch('duo', { opponent: inviteRoom.friendProfile, roomCode: inviteRoom.code, totalRounds: save.matchRounds })
             }
           : {
-              label: '🤖 AI 陪练开局',
+              label: `🤖 AI 陪练 (${save.matchRounds}局)`,
               bg: 'rgba(51, 65, 85, 0.92)',
               stroke: '#94a3b8',
               fg: '#f8fafc',
-              w: 176,
-              onTap: () => startRound('duo', { roomCode: inviteRoom.code })
+              w: 182,
+              onTap: () => startMatch('duo', { roomCode: inviteRoom.code, totalRounds: save.matchRounds })
             }
       ];
       const totalBW = lobbyBtns.reduce((a, b) => a + b.w, 0) + (lobbyBtns.length - 1) * 14;
@@ -1172,62 +1417,96 @@
       const cfg = mj.RULESETS[round.ruleset];
 
       // 左上角：返回大厅按钮（独立放左上角，彻底避开微信右上角胶囊按钮！）
-      render.fillRR(ctx, 14, 12, 64, 36, 11, 'rgba(15, 23, 42, 0.86)', 'rgba(255,255,255,0.32)', 1.2);
+      render.fillRR(ctx, 12, 10, 62, 34, 11, 'rgba(15, 23, 42, 0.86)', 'rgba(255,255,255,0.32)', 1.2);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#fde68a';
       ctx.font = '700 12px sans-serif';
-      ctx.fillText('☰ 大厅', 46, 30.5);
+      ctx.fillText('☰ 大厅', 43, 27.5);
       buttons.push({
-        x: 14,
-        y: 12,
-        w: 64,
-        h: 36,
+        x: 12,
+        y: 10,
+        w: 62,
+        h: 34,
         onTap: () => { audio.button(); screen = 'menu'; }
       });
 
-      // 左上状态栏（玩法 + 余牌 + 辽阳/西阳台混牌展示）
-      render.fillRR(ctx, 84, 12, 174, 36, 11, 'rgba(15, 23, 42, 0.78)', 'rgba(255,255,255,0.16)', 1);
-      ctx.textAlign = 'left';
+      // 左上状态栏（当前第几局 + 玩法 + 余牌，双行清晰显示）
+      render.fillRR(ctx, 80, 9, 138, 36, 11, 'rgba(15, 23, 42, 0.84)', 'rgba(255,255,255,0.2)', 1);
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      const curR = match ? match.currentRound : 1;
+      const totR = match ? match.totalRounds : 1;
+      const shortName = round.ruleset === 'jiajiawan' ? '贾家湾' : cfg.name.slice(0, 2);
+      ctx.fillStyle = '#fde047';
+      ctx.font = '800 10.5px sans-serif';
+      ctx.fillText(`第 ${curR}/${totR} 局 · ${shortName}`, 149, 19);
+
       ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 11px sans-serif';
-      if (round.ruleset === 'liaoyang' && round.wildId >= 0) {
-        ctx.fillText(`辽阳·余${round.wall.length}(${round.wallLimit}黄) 混:`, 90, 30);
-        render.drawTile(ctx, round.wildId, 228, 13, 25, 34, { isWild: true, small: true, lipColor: skin.tileLip, wildBadge: '混' });
-      } else if (round.ruleset === 'xiyangtai' && round.wildId >= 0) {
-        ctx.fillText(`西阳台·余${round.wall.length} · 混:`, 92, 30);
-        render.drawTile(ctx, round.wildId, 228, 13, 25, 34, { isWild: true, small: true, lipColor: skin.tileLip, wildBadge: '混' });
+      ctx.font = '700 10.5px sans-serif';
+      if (round.ruleset === 'liaoyang') {
+        ctx.fillText(`余 ${round.wall.length} 张 (${round.wallLimit}黄)`, 149, 34.5);
       } else {
-        const subTag = round.ruleset === 'shenyang' ? '可吃杠' : '血战';
-        ctx.fillText(`${cfg.name.slice(0, 2)} · 余${round.wall.length} · ${subTag}`, 92, 30);
+        ctx.fillText(`余 ${round.wall.length} 张`, 149, 34.5);
       }
 
-      // 沈阳/辽阳/西阳台胡牌门槛实时状态条 + 辽阳鸡枪提示（位于左上栏正下方）
+      // 独立醒目赖子（混牌）大牌展示框：大尺寸无角标遮挡，配牌名文字一眼看清
+      if (round.wildId >= 0) {
+        const wxBox = 224;
+        const wyBox = 8;
+        const wwBox = 110;
+        const whBox = 68;
+        render.fillRR(ctx, wxBox, wyBox, wwBox, whBox, 13, 'rgba(15, 23, 42, 0.9)', '#f59e0b', 1.8);
+        render.fillRR(ctx, wxBox + 7, wyBox + 9, 48, 20, 7, '#f59e0b');
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '800 11px sans-serif';
+        ctx.fillText('赖子·混', wxBox + 31, wyBox + 19.5);
+
+        ctx.fillStyle = '#fef08a';
+        ctx.font = '800 13.5px sans-serif';
+        ctx.fillText(mj.getTileName(round.wildId), wxBox + 31, wyBox + 49);
+
+        render.drawTile(ctx, round.wildId, wxBox + 60, wyBox + 5, 42, 58, {
+          isWild: true,
+          showWildBadge: false,
+          lipColor: skin.tileLip
+        });
+      }
+
+      // 沈阳/辽阳/贾家湾胡牌门槛实时状态条 + 辽阳鸡枪提示（位于左上栏正下方，不与赖子框重叠）
       const ruleStatus = mj.getRuleStatus(me.hand, me.melds, round.ruleset, { discardedHun: me.discardedHun, wildId: round.wildId });
       if (ruleStatus.length > 0) {
-        let sx = 14;
-        const sy = 54;
+        let sx = 12;
+        let sy = 50;
         ruleStatus.forEach((st) => {
           const text = `${st.label}${st.ok ? '✓' : '·'}`;
           const pw = st.label.length * 11 + 18;
-          const bg = st.ok ? 'rgba(16, 185, 129, 0.28)' : 'rgba(15, 23, 42, 0.68)';
+          if (round.wildId >= 0 && sx + pw > 220) {
+            sx = 12;
+            sy += 25;
+          }
+          const bg = st.ok ? 'rgba(16, 185, 129, 0.28)' : 'rgba(15, 23, 42, 0.72)';
           const border = st.ok ? '#34d399' : 'rgba(148, 163, 184, 0.35)';
-          render.fillRR(ctx, sx, sy, pw, 22, 8, bg, border, 1);
+          render.fillRR(ctx, sx, sy, pw, 21, 8, bg, border, 1);
           ctx.textAlign = 'center';
           ctx.fillStyle = st.ok ? '#a7f3d0' : '#94a3b8';
           ctx.font = '700 10.5px sans-serif';
-          ctx.fillText(text, sx + pw / 2, sy + 11.5);
+          ctx.fillText(text, sx + pw / 2, sy + 11);
           sx += pw + 4;
         });
         if (round.ruleset === 'liaoyang' && round.jiQiangTiles.length === 2) {
           const jqText = `鸡枪:${mj.getTileName(round.jiQiangTiles[0])}/${mj.getTileName(round.jiQiangTiles[1])}`;
-          const jw = 96;
-          render.fillRR(ctx, sx, sy, jw, 22, 8, 'rgba(225, 29, 72, 0.25)', '#fb7185', 1);
+          const jw = 98;
+          if (round.wildId >= 0 && sx + jw > 220) {
+            sx = 12;
+            sy += 25;
+          }
+          render.fillRR(ctx, sx, sy, jw, 21, 8, 'rgba(225, 29, 72, 0.28)', '#fb7185', 1);
           ctx.textAlign = 'center';
           ctx.fillStyle = '#fecdd3';
           ctx.font = '700 10px sans-serif';
-          ctx.fillText(jqText, sx + jw / 2, sy + 11.5);
+          ctx.fillText(jqText, sx + jw / 2, sy + 11);
         }
       }
 
@@ -1256,7 +1535,12 @@
           bg: 'rgba(15, 23, 42, 0.78)',
           onTap: () => {
             audio.button();
-            startRound(mode, { opponent: round.opponentProfile, roomCode: round.roomCode, hotseat: round.hotseat });
+            startMatch(mode, {
+              opponent: round.opponentProfile,
+              roomCode: round.roomCode,
+              hotseat: round.hotseat,
+              totalRounds: match ? match.totalRounds : save.matchRounds
+            });
           }
         }
       ];
@@ -1274,35 +1558,35 @@
         rx -= 6;
       }
 
-      // 座位头像与手牌背面
+      // 座位头像与手牌背面（右移避开左上赖子大牌框）
       if (mode === 'duo') {
         const topIdx = 1 - viewIdx;
         const topSeat = round.seats[topIdx];
-        render.drawSeatAvatar(ctx, topSeat, 294, 36, round.turn === topIdx);
+        render.drawSeatAvatar(ctx, topSeat, 382, 34, round.turn === topIdx);
         for (let i = 0; i < topSeat.hand.length; i++) {
-          render.drawTileBack(ctx, 344 + i * 22, 20, 20, 28, skin.tileBack);
+          render.drawTileBack(ctx, 426 + i * 21, 18, 19, 28, skin.tileBack);
         }
       } else {
         const topSeat = round.seats[2];
-        render.drawSeatAvatar(ctx, topSeat, 294, 36, round.turn === 2);
+        render.drawSeatAvatar(ctx, topSeat, 382, 34, round.turn === 2);
         for (let i = 0; i < topSeat.hand.length; i++) {
-          render.drawTileBack(ctx, 344 + i * 20, 20, 18, 26, skin.tileBack);
+          render.drawTileBack(ctx, 426 + i * 20, 19, 18, 26, skin.tileBack);
         }
 
         const rightSeat = round.seats[1];
-        render.drawSeatAvatar(ctx, rightSeat, W - 52, 128, round.turn === 1);
+        render.drawSeatAvatar(ctx, rightSeat, W - 54, 130, round.turn === 1);
         for (let i = 0; i < rightSeat.hand.length; i++) {
-          render.drawTileBack(ctx, W - 62, 162 + i * 16, 26, 14, skin.tileBack);
+          render.drawTileBack(ctx, W - 78, 162 + i * 15, 26, 14, skin.tileBack);
         }
 
         const leftSeat = round.seats[3];
-        render.drawSeatAvatar(ctx, leftSeat, 52, 128, round.turn === 3);
+        render.drawSeatAvatar(ctx, leftSeat, 52, 130, round.turn === 3);
         for (let i = 0; i < leftSeat.hand.length; i++) {
-          render.drawTileBack(ctx, 36, 162 + i * 16, 26, 14, skin.tileBack);
+          render.drawTileBack(ctx, 36, 162 + i * 15, 26, 14, skin.tileBack);
         }
       }
 
-      // 中央弃牌池（大号清晰牌面：36 x 48，13列×3行）
+      // 中央弃牌池（放大至 44 x 60，13列×3行，牌面清晰好认）
       const allDiscards = [];
       round.seats.forEach((s) => {
         s.discards.forEach((tid, idx) => {
@@ -1311,16 +1595,16 @@
       });
 
       const riverCols = 13;
-      const riverCellW = 38;
-      const riverCellH = 51;
+      const riverCellW = 46;
+      const riverCellH = 62;
       const riverW = riverCols * riverCellW;
       const riverX = (W - riverW) / 2;
-      const riverY = 104;
-      render.fillRR(ctx, riverX - 12, riverY - 10, riverW + 24, riverCellH * 3 + 18, 16, 'rgba(0, 0, 0, 0.24)', 'rgba(255,255,255,0.1)', 1);
+      const riverY = 108;
+      render.fillRR(ctx, riverX - 10, riverY - 6, riverW + 20, riverCellH * 3 + 12, 16, 'rgba(0, 0, 0, 0.24)', 'rgba(255,255,255,0.1)', 1);
       allDiscards.slice(-39).forEach((item, idx) => {
         const r = Math.floor(idx / riverCols);
         const c = idx % riverCols;
-        render.drawTile(ctx, item.tid, riverX + c * riverCellW, riverY + r * riverCellH, 36, 48, {
+        render.drawTile(ctx, item.tid, riverX + c * riverCellW + 1, riverY + r * riverCellH, 44, 60, {
           isWild: round.wildId >= 0 && item.tid === round.wildId,
           jiQiangBadge: getJiQiangBadge(item.tid),
           highlight: item.isLatest,
@@ -1331,51 +1615,54 @@
       });
 
       if (round.bannerTimer > 0) {
-        render.fillRR(ctx, W / 2 - 245, 64, 490, 28, 14, 'rgba(15, 23, 42, 0.9)', '#fde047', 1.4);
+        render.fillRR(ctx, W / 2 - 235, 77, 490, 25, 12, 'rgba(15, 23, 42, 0.92)', '#fde047', 1.3);
         ctx.fillStyle = '#fde68a';
-        ctx.font = '700 12px sans-serif';
+        ctx.font = '700 11.5px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(round.bannerText, W / 2, 78.5);
+        ctx.fillText(round.bannerText, W / 2 + 10, 90);
       }
 
-      // 自己头像与副露（碰/吃/杠/旋风杠/喜杠）
-      render.drawSeatAvatar(ctx, me, 48, H - 52, round.turn === viewIdx);
-      const meldTileW = 31;
-      const meldTileH = 45;
-      let meldX = 88;
+      // 自己头像上移至手牌左上方，把整个底部横向空间全部留给大尺寸副露与手牌！
+      render.drawSeatAvatar(ctx, me, 52, H - 130, round.turn === viewIdx);
+      const totalMeldTiles = me.melds.reduce((acc, m) => acc + ((m.tiles && m.tiles.length) || m.count || 3), 0);
+      const meldTileW = totalMeldTiles > 12 ? 36 : 42;
+      const meldTileH = Math.round(meldTileW * 1.42);
+      let meldX = 16;
       me.melds.forEach((m) => {
         const tiles = (m.tiles && m.tiles.length > 0) ? m.tiles : new Array(m.count || 3).fill(m.tile);
         tiles.forEach((tid, k) => {
-          render.drawTile(ctx, tid, meldX + k * (meldTileW + 1), H - 64, meldTileW, meldTileH, {
+          render.drawTile(ctx, tid, meldX + k * (meldTileW + 1), H - meldTileH - 10, meldTileW, meldTileH, {
             small: true,
             jiQiangBadge: getJiQiangBadge(tid),
             lipColor: skin.tileLip
           });
         });
-        meldX += tiles.length * (meldTileW + 1) + 7;
+        meldX += tiles.length * (meldTileW + 1) + 10;
       });
 
-      // 自己手牌（大幅放大至 54 x 78，清晰好认，副露较多时自动微调防溢出）
-      const availHandW = W - 14 - Math.max(meldX + 6, 88);
+      // 自己手牌（大幅放大至 62 x 88，占据全宽清晰醒目）
+      const leftBound = me.melds.length > 0 ? meldX + 4 : 16;
+      const availHandW = W - 16 - leftBound;
       const maxTileW = me.hand.length > 0
         ? Math.floor((availHandW - 14) / me.hand.length) - 2
-        : 54;
-      const tileW = Math.max(40, Math.min(54, maxTileW));
-      const tileH = Math.round(tileW * 1.44);
+        : 62;
+      const tileW = Math.max(46, Math.min(62, maxTileW));
+      const tileH = Math.round(tileW * 1.42);
       const handTotalW = me.hand.length * (tileW + 2) + 12;
-      const handStartX = Math.max(meldX + 6, Math.round(88 + (availHandW - handTotalW) / 2));
-      const handY = H - tileH - 12;
+      const handStartX = Math.max(leftBound, Math.round(leftBound + (availHandW - handTotalW) / 2));
+      const handY = H - tileH - 8;
 
       me.hand.forEach((tid, idx) => {
         const tx = handStartX + idx * (tileW + 2);
-        const isLastDrawn = round.phase === 'player_discard' && idx === me.hand.length - 1;
-        const gapX = isLastDrawn ? 10 : 0;
+        const isLastDrawn = Boolean(me.justDrew) && round.phase === 'player_discard' && idx === me.hand.length - 1;
+        const gapX = isLastDrawn ? 16 : 0;
         const selected = round.selectedTileIdx === idx;
         render.drawTile(ctx, tid, tx + gapX, handY, tileW, tileH, {
           isWild: round.wildId >= 0 && tid === round.wildId,
           jiQiangBadge: getJiQiangBadge(tid),
           isDingque: Boolean(me.dingque && mj.getSuit(tid) === me.dingque),
           selected,
+          highlight: isLastDrawn,
           lipColor: skin.tileLip,
           wildBadge: '混'
         });
@@ -1418,29 +1705,29 @@
 
       if (tingDetails.length > 0) {
         const showList = tingDetails.slice(0, 5);
-        const barW = 94 + showList.length * 76;
+        const barW = 96 + showList.length * 84;
         const bx = W / 2 - barW / 2;
-        const by = handY - 56;
-        render.fillRR(ctx, bx, by, barW, 48, 14, 'rgba(15, 23, 42, 0.92)', '#38bdf8', 1.6);
+        const by = handY - 66;
+        render.fillRR(ctx, bx, by, barW, 56, 14, 'rgba(15, 23, 42, 0.94)', '#38bdf8', 1.6);
         ctx.fillStyle = '#bae6fd';
-        ctx.font = '700 12px sans-serif';
+        ctx.font = '700 12.5px sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(tingLabel, bx + 12, by + 24.5);
+        ctx.fillText(tingLabel, bx + 12, by + 28.5);
 
         showList.forEach((td, i) => {
-          const ix = bx + 80 + i * 76;
-          render.drawTile(ctx, td.tileId, ix, by + 3, 30, 42, { small: true, lipColor: skin.tileLip });
+          const ix = bx + 84 + i * 84;
+          render.drawTile(ctx, td.tileId, ix, by + 3, 36, 50, { small: true, lipColor: skin.tileLip });
           ctx.fillStyle = '#fde047';
-          ctx.font = '800 11.5px sans-serif';
-          ctx.fillText(`${td.fan}番`, ix + 34, by + 16);
+          ctx.font = '800 12px sans-serif';
+          ctx.fillText(`${td.fan}番`, ix + 40, by + 19);
           ctx.fillStyle = '#94a3b8';
-          ctx.font = '600 10px sans-serif';
-          ctx.fillText(`×${td.mult}`, ix + 34, by + 33);
+          ctx.font = '600 10.5px sans-serif';
+          ctx.fillText(`×${td.mult}`, ix + 40, by + 37);
         });
       }
 
       // 动作按钮区（自摸胡 / 旋风杠 / 喜杠 / 暗杠 / 吃碰杠胡过）
-      const actionY = tingDetails.length > 0 ? handY - 104 : handY - 54;
+      const actionY = tingDetails.length > 0 ? handY - 114 : handY - 54;
       if (round.phase === 'player_discard' && !round.autoPlay) {
         const canSelfHu = Boolean(mj.canHu(me.hand, round.wildId, me.dingque, {
           rulesetId: round.ruleset,
@@ -1524,8 +1811,8 @@
         { icon: '❤️', msg: '❤️ 比心心~', reply: '爱你哟~ ✨' }
       ];
       emotes.forEach((em, idx) => {
-        const ex = W - 44;
-        const ey = 236 + idx * 36;
+        const ex = W - 40;
+        const ey = 224 + idx * 36;
         render.fillRR(ctx, ex, ey, 34, 30, 10, 'rgba(15, 23, 42, 0.78)', 'rgba(255,255,255,0.22)', 1);
         ctx.font = '15px sans-serif';
         ctx.textAlign = 'center';
@@ -1603,7 +1890,7 @@
       buttons.push({ x: mx + mw - 76, y: my + 18, w: 54, h: 28, onTap: () => { audio.button(); showRulesModal = false; } });
 
       // 4个玩法页签
-      ['shenyang', 'liaoyang', 'xiyangtai', 'sichuan'].forEach((rk, i) => {
+      ['shenyang', 'liaoyang', 'jiajiawan', 'sichuan'].forEach((rk, i) => {
         const tx = mx + 24 + i * 118;
         const active = rulesTab === rk;
         render.fillRR(ctx, tx, my + 56, 110, 32, 12, active ? '#38bdf8' : '#1e293b');
@@ -1631,59 +1918,68 @@
     }
 
     function drawRoundEndModal(skin) {
-      ctx.fillStyle = 'rgba(5, 10, 20, 0.75)';
+      ctx.fillStyle = 'rgba(5, 10, 20, 0.78)';
       ctx.fillRect(0, 0, W, H);
 
       const res = round.winResult;
-      const mw = 560;
-      const mh = 326;
+      const curR = match ? match.currentRound : 1;
+      const totR = match ? match.totalRounds : 1;
+      const isLastRound = curR >= totR;
+
+      const mw = 720;
+      const mh = 396;
       const mx = (W - mw) / 2;
       const my = (H - mh) / 2;
       render.fillRR(ctx, mx, my, mw, mh, 22, 'rgba(15, 23, 42, 0.96)', '#fde047', 2);
 
+      // 左上角局数进度标签
+      render.fillRR(ctx, mx + 18, my + 16, 108, 26, 9, 'rgba(56, 189, 248, 0.2)', '#38bdf8', 1);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = '700 11.5px sans-serif';
+      ctx.fillText(`第 ${curR} / ${totR} 局结算`, mx + 72, my + 29.5);
 
       if (res.isDraw) {
         ctx.fillStyle = '#fde68a';
-        ctx.font = '800 26px sans-serif';
-        ctx.fillText('🍵 荒庄流局 · 庄家连庄', W / 2, my + 60);
+        ctx.font = '800 25px sans-serif';
+        ctx.fillText('🍵 荒庄流局 · 庄家连庄', W / 2, my + 66);
         ctx.fillStyle = '#cbd5e1';
         ctx.font = '600 14px sans-serif';
-        ctx.fillText(res.drawReason || '牌墙摸空，和气收场！', W / 2, my + 106);
-        ctx.fillStyle = '#fcd34d';
-        ctx.font = '700 14px sans-serif';
-        ctx.fillText('每人获得 🪙 +25 安慰欢乐豆！', W / 2, my + 144);
+        ctx.fillText(res.drawReason || '牌墙摸空，和气收场！', W / 2, my + 114);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 13px sans-serif';
+        ctx.fillText('本局无胡牌输赢（若有明暗杠已按实时杠分计入）', W / 2, my + 152);
       } else {
         const w = res.seat;
         ctx.fillStyle = w.isHuman ? '#fde047' : '#fda4af';
-        ctx.font = '800 22px sans-serif';
-        ctx.fillText(`${w.avatar} ${w.name}${w.isDealer ? '(庄)' : ''} 胡牌啦！(${res.fan}番 · ${res.mult}倍)`, W / 2, my + 36);
+        ctx.font = '800 21px sans-serif';
+        ctx.fillText(`${w.avatar} ${w.name}${w.isDealer ? '(庄)' : ''} 胡牌啦！(${res.fan}番 · ${res.mult}倍)`, W / 2, my + 32);
 
         ctx.fillStyle = '#bae6fd';
         ctx.font = '700 12px sans-serif';
         const tagLine = res.tags.join(' · ');
-        ctx.fillText(tagLine.length > 48 ? `${tagLine.slice(0, 48)}…` : tagLine, W / 2, my + 66);
+        ctx.fillText(tagLine.length > 60 ? `${tagLine.slice(0, 60)}…` : tagLine, W / 2, my + 58);
 
         const meldTileCount = res.melds.reduce((acc, m) => acc + ((m.tiles && m.tiles.length) || m.count || 3), 0);
         const totalTiles = res.hand.length + meldTileCount;
-        const tw = Math.min(34, Math.floor((mw - 60) / Math.max(1, totalTiles)) - 2);
-        const th = Math.round(tw * 1.38);
-        let sx = W / 2 - (totalTiles * (tw + 2) + res.melds.length * 4) / 2;
+        const tw = Math.min(40, Math.floor((mw - 56) / Math.max(1, totalTiles)) - 2);
+        const th = Math.round(tw * 1.4);
+        let sx = W / 2 - (totalTiles * (tw + 2) + res.melds.length * 6) / 2;
         res.melds.forEach((m) => {
           const tiles = (m.tiles && m.tiles.length > 0) ? m.tiles : new Array(m.count || 3).fill(m.tile);
           tiles.forEach((tid) => {
-            render.drawTile(ctx, tid, sx, my + 88, tw, th, {
+            render.drawTile(ctx, tid, sx, my + 76, tw, th, {
               small: true,
               jiQiangBadge: getJiQiangBadge(tid),
               lipColor: skin.tileLip
             });
             sx += tw + 2;
           });
-          sx += 4;
+          sx += 6;
         });
         res.hand.forEach((tid) => {
-          render.drawTile(ctx, tid, sx, my + 88, tw, th, {
+          render.drawTile(ctx, tid, sx, my + 76, tw, th, {
             isWild: round.wildId >= 0 && tid === round.wildId,
             jiQiangBadge: getJiQiangBadge(tid),
             small: true,
@@ -1693,11 +1989,16 @@
           sx += tw + 2;
         });
 
-        // 辽阳胡牌后翻宝牌展示
+        // 辽阳胡牌后翻宝牌展示（放大且不加角标遮挡）
         if (round.ruleset === 'liaoyang' && res.baoTile >= 0) {
-          const baoY = my + 148;
-          render.fillRR(ctx, W / 2 - 190, baoY, 380, 40, 12, 'rgba(30, 41, 59, 0.9)', '#f59e0b', 1.3);
-          render.drawTile(ctx, res.baoTile, W / 2 - 178, baoY + 3, 25, 34, { isWild: true, small: true, lipColor: skin.tileLip, wildBadge: '宝' });
+          const baoY = my + 140;
+          render.fillRR(ctx, W / 2 - 205, baoY, 410, 48, 12, 'rgba(30, 41, 59, 0.9)', '#f59e0b', 1.4);
+          render.drawTile(ctx, res.baoTile, W / 2 - 192, baoY + 2, 32, 44, {
+            isWild: true,
+            showWildBadge: false,
+            small: true,
+            lipColor: skin.tileLip
+          });
           ctx.textAlign = 'left';
           ctx.fillStyle = '#fde68a';
           ctx.font = '700 12.5px sans-serif';
@@ -1706,52 +2007,267 @@
             : res.baoHits > 0
               ? `✨ 翻宝【${mj.getTileName(res.baoTile)}】中${res.baoHits}张  宝分 +${res.baoCoins}`
               : `翻宝【${mj.getTileName(res.baoTile)}】未命中（0 宝分）`;
-          ctx.fillText(baoDesc, W / 2 - 144, baoY + 20.5);
+          ctx.fillText(baoDesc, W / 2 - 148, baoY + 24.5);
           ctx.textAlign = 'center';
         }
 
         ctx.fillStyle = '#fcd34d';
-        ctx.font = '800 16px sans-serif';
+        ctx.font = '800 15px sans-serif';
         const coinLine = res.settlementNote
           ? `🎉 ${res.settlementNote}`
-          : w.isHuman
-            ? `🎉 赢得 🪙 +${res.coins} 欢乐豆   ⭐ +1 好运星`
-            : `${w.name} 赢走 ${res.coins} 欢乐豆，下把必胡！`;
-        ctx.fillText(coinLine, W / 2, my + 212);
+          : `🎉 ${w.name} 本局赢得 +${res.coins} 豆`;
+        ctx.fillText(coinLine, W / 2, my + 210);
       }
 
-      const by = my + 246;
-      if (mode === 'duo') {
-        const endBtns = [
-          { label: '🏠 返回大厅', bg: 'rgba(51, 65, 85, 0.9)', stroke: '#94a3b8', fg: '#f8fafc', onTap: () => { audio.button(); screen = 'menu'; } },
-          { label: '📤 邀请好友', bg: '#07c160', stroke: '#bbf7d0', fg: '#ffffff', onTap: () => { triggerWeChatInvite(); screen = 'duo_lobby'; } },
-          { label: '▶ 再来一局', bg: '#f59e0b', stroke: '#fef08a', fg: '#0f172a', onTap: () => startRound('duo', { opponent: round.opponentProfile, roomCode: round.roomCode, hotseat: round.hotseat }) }
-        ];
-        const bw = 128;
-        const gap = 14;
-        const startX = W / 2 - (endBtns.length * bw + (endBtns.length - 1) * gap) / 2;
-        endBtns.forEach((eb, idx) => {
-          const bx = startX + idx * (bw + gap);
-          render.fillRR(ctx, bx, by, bw, 42, 14, eb.bg, eb.stroke, 1.5);
-          ctx.fillStyle = eb.fg;
-          ctx.font = '700 13.5px sans-serif';
-          ctx.fillText(eb.label, bx + bw / 2, by + 21.5);
-          buttons.push({ x: bx, y: by, w: bw, h: 42, onTap: eb.onTap });
+      // 各玩家本局涨跌 & 累计输赢豆卡片栏
+      const pCount = round.seats.length;
+      const cardGap = 10;
+      const cardW = Math.floor((mw - 48 - (pCount - 1) * cardGap) / pCount);
+      const cardY = my + 236;
+      round.seats.forEach((s, idx) => {
+        const cx = mx + 24 + idx * (cardW + cardGap);
+        const roundDelta = s.beans - (s.roundStartBeans !== undefined ? s.roundStartBeans : s.beans);
+        const initB = (match && match.players[idx]) ? match.players[idx].initialBeans : s.roundStartBeans;
+        const totalDelta = s.beans - (initB !== undefined ? initB : s.beans);
+        render.fillRR(
+          ctx,
+          cx,
+          cardY,
+          cardW,
+          72,
+          12,
+          'rgba(30, 41, 59, 0.88)',
+          roundDelta > 0 ? '#34d399' : roundDelta < 0 ? '#fb7185' : 'rgba(148,163,184,0.3)',
+          1.2
+        );
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 12px sans-serif';
+        ctx.fillText(`${s.avatar} ${s.name}`, cx + cardW / 2, cardY + 17);
+
+        ctx.fillStyle = roundDelta > 0 ? '#4ade80' : roundDelta < 0 ? '#fda4af' : '#cbd5e1';
+        ctx.font = '800 13.5px sans-serif';
+        const rdStr = roundDelta > 0 ? `+${roundDelta}` : String(roundDelta);
+        ctx.fillText(`本局 ${rdStr}豆`, cx + cardW / 2, cardY + 38);
+
+        const tdStr = totalDelta > 0 ? `+${totalDelta}` : String(totalDelta);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 10.5px sans-serif';
+        ctx.fillText(`余${s.beans} (累计${tdStr})`, cx + cardW / 2, cardY + 58);
+      });
+
+      // 底部按钮：未打满局数显示【下一局】，打满固定局数引导进入【总结算账单】
+      const by = my + 328;
+      const endBtns = [
+        {
+          label: '🏠 返回大厅',
+          w: 124,
+          bg: 'rgba(51, 65, 85, 0.92)',
+          stroke: '#94a3b8',
+          fg: '#f8fafc',
+          onTap: () => { audio.button(); screen = 'menu'; }
+        }
+      ];
+
+      if (!isLastRound) {
+        endBtns.push({
+          label: '📊 提前看总账',
+          w: 138,
+          bg: 'rgba(14, 165, 233, 0.25)',
+          stroke: '#38bdf8',
+          fg: '#bae6fd',
+          onTap: () => { audio.button(); screen = 'match_end'; }
+        });
+        endBtns.push({
+          label: `▶ 下一局 (${curR + 1}/${totR})`,
+          w: 176,
+          bg: '#f59e0b',
+          stroke: '#fef08a',
+          fg: '#0f172a',
+          onTap: () => { audio.pong(); advanceNextRound(); }
         });
       } else {
-        const b1x = W / 2 - 145;
-        const b2x = W / 2 + 15;
-        render.fillRR(ctx, b1x, by, 130, 42, 14, 'rgba(51, 65, 85, 0.9)', '#94a3b8', 1.4);
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '700 14px sans-serif';
-        ctx.fillText('🏠 返回大厅', b1x + 65, by + 21.5);
-        buttons.push({ x: b1x, y: by, w: 130, h: 42, onTap: () => { audio.button(); screen = 'menu'; } });
-
-        render.fillRR(ctx, b2x, by, 130, 42, 14, '#f59e0b', '#fef08a', 1.6);
-        ctx.fillStyle = '#0f172a';
-        ctx.fillText('▶ 再来一局', b2x + 65, by + 21.5);
-        buttons.push({ x: b2x, y: by, w: 130, h: 42, onTap: () => startRound(mode) });
+        endBtns.push({
+          label: `🏆 查看 ${totR} 局总账单`,
+          w: 186,
+          bg: '#f59e0b',
+          stroke: '#fef08a',
+          fg: '#0f172a',
+          onTap: () => { audio.hu(); screen = 'match_end'; }
+        });
+        endBtns.push({
+          label: `🔄 再开 ${totR} 局`,
+          w: 142,
+          bg: '#10b981',
+          stroke: '#a7f3d0',
+          fg: '#0f172a',
+          onTap: () => {
+            audio.pong();
+            startMatch(mode, {
+              opponent: round.opponentProfile,
+              roomCode: round.roomCode,
+              hotseat: round.hotseat,
+              totalRounds: totR
+            });
+          }
+        });
       }
+
+      const gap = 14;
+      const totalBtnW = endBtns.reduce((acc, b) => acc + b.w, 0) + (endBtns.length - 1) * gap;
+      let bx = W / 2 - totalBtnW / 2;
+      endBtns.forEach((eb) => {
+        render.fillRR(ctx, bx, by, eb.w, 44, 14, eb.bg, eb.stroke, 1.6);
+        ctx.fillStyle = eb.fg;
+        ctx.font = '800 13.5px sans-serif';
+        ctx.fillText(eb.label, bx + eb.w / 2, by + 22.5);
+        buttons.push({ x: bx, y: by, w: eb.w, h: 44, onTap: eb.onTap });
+        bx += eb.w + gap;
+      });
+    }
+
+    function drawMatchEndModal() {
+      ctx.fillStyle = 'rgba(5, 10, 20, 0.86)';
+      ctx.fillRect(0, 0, W, H);
+
+      if (!match) return;
+      const cfg = mj.RULESETS[match.ruleset] || mj.RULESETS.shenyang;
+      const doneR = Math.max(1, match.completedRounds || match.currentRound);
+      const mw = 736;
+      const mh = 436;
+      const mx = (W - mw) / 2;
+      const my = (H - mh) / 2;
+      render.fillRR(ctx, mx, my, mw, mh, 24, 'rgba(15, 23, 42, 0.98)', '#fde047', 2.2);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fde047';
+      ctx.font = '900 23px sans-serif';
+      ctx.fillText(`🏆 ${cfg.name} · ${doneR}局对战总结算账单`, W / 2, my + 36);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 12.5px sans-serif';
+      ctx.fillText(`本场已完成 ${doneR}/${match.totalRounds} 局 · 各玩家累计输赢豆明细`, W / 2, my + 64);
+
+      const ranked = [...match.players]
+        .map((p) => ({ ...p, net: p.beans - p.initialBeans }))
+        .sort((a, b) => b.net - a.net);
+      const topNet = ranked[0] ? ranked[0].net : 0;
+
+      const rowH = ranked.length <= 2 ? 84 : 62;
+      const rowGap = ranked.length <= 2 ? 16 : 9;
+      const listStartY = ranked.length <= 2 ? my + 108 : my + 90;
+
+      ranked.forEach((p, rankIdx) => {
+        const ry = listStartY + rankIdx * (rowH + rowGap);
+        const rx = mx + 30;
+        const rw = mw - 60;
+        const isBigWinner = p.net > 0 && p.net === topNet;
+        const rowBg = isBigWinner ? 'rgba(245, 158, 11, 0.14)' : 'rgba(30, 41, 59, 0.9)';
+        const rowBorder = isBigWinner
+          ? '#fde047'
+          : p.net > 0
+            ? 'rgba(52, 211, 153, 0.55)'
+            : p.net < 0
+              ? 'rgba(251, 113, 133, 0.45)'
+              : 'rgba(148, 163, 184, 0.3)';
+        render.fillRR(ctx, rx, ry, rw, rowH, 15, rowBg, rowBorder, isBigWinner ? 2 : 1.2);
+
+        // 名次徽章
+        const medals = ['🥇', '🥈', '🥉', '4'];
+        ctx.textAlign = 'center';
+        ctx.font = rankIdx < 3 ? '22px sans-serif' : '800 15px sans-serif';
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText(medals[rankIdx] || String(rankIdx + 1), rx + 28, ry + rowH / 2);
+
+        // 头像与昵称
+        ctx.font = '24px sans-serif';
+        ctx.fillText(p.avatar, rx + 68, ry + rowH / 2);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '800 16px sans-serif';
+        ctx.fillText(p.name, rx + 96, ry + rowH / 2 - 10);
+
+        if (isBigWinner) {
+          render.fillRR(ctx, rx + 158, ry + rowH / 2 - 20, 62, 20, 7, '#f59e0b');
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '800 10.5px sans-serif';
+          ctx.fillText('👑 大赢家', rx + 189, ry + rowH / 2 - 9.5);
+        }
+
+        // 胡牌/自摸/点炮与豆数变化轨迹
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 11.5px sans-serif';
+        ctx.fillText(
+          `胡牌 ${p.wins} 局（自摸 ${p.selfDraws} · 点炮 ${p.chucks}）   |   初始 ${p.initialBeans} 豆 → 现存 ${p.beans} 豆`,
+          rx + 96,
+          ry + rowH / 2 + 13
+        );
+
+        // 右侧醒目总输赢豆
+        const netStr = p.net > 0 ? `+${p.net} 豆` : p.net < 0 ? `${p.net} 豆` : '0 豆';
+        const pillCol = p.net > 0 ? 'rgba(16, 185, 129, 0.22)' : p.net < 0 ? 'rgba(225, 29, 72, 0.22)' : 'rgba(71, 85, 105, 0.35)';
+        const textCol = p.net > 0 ? '#4ade80' : p.net < 0 ? '#fda4af' : '#e2e8f0';
+        render.fillRR(ctx, rx + rw - 142, ry + (rowH - 36) / 2, 124, 36, 11, pillCol, rowBorder, 1);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = textCol;
+        ctx.font = '900 16px sans-serif';
+        ctx.fillText(netStr, rx + rw - 80, ry + rowH / 2 + 0.5);
+      });
+
+      // 底部按钮
+      const by = my + mh - 62;
+      const btns = [
+        {
+          label: '🏠 返回大厅',
+          w: 136,
+          bg: 'rgba(51, 65, 85, 0.92)',
+          stroke: '#94a3b8',
+          fg: '#f8fafc',
+          onTap: () => { audio.button(); screen = 'menu'; }
+        }
+      ];
+      if (match.mode === 'duo') {
+        btns.push({
+          label: '📤 邀请好友',
+          w: 136,
+          bg: '#07c160',
+          stroke: '#bbf7d0',
+          fg: '#ffffff',
+          onTap: () => { triggerWeChatInvite(); screen = 'duo_lobby'; }
+        });
+      }
+      btns.push({
+        label: `🔄 再开 ${match.totalRounds} 局`,
+        w: 168,
+        bg: '#f59e0b',
+        stroke: '#fef08a',
+        fg: '#0f172a',
+        onTap: () => {
+          audio.pong();
+          startMatch(match.mode, {
+            opponent: match.opponentProfile,
+            roomCode: match.roomCode,
+            hotseat: match.hotseat,
+            totalRounds: match.totalRounds
+          });
+        }
+      });
+
+      const gap = 16;
+      const totalW = btns.reduce((acc, b) => acc + b.w, 0) + (btns.length - 1) * gap;
+      let bx = W / 2 - totalW / 2;
+      btns.forEach((b) => {
+        render.fillRR(ctx, bx, by, b.w, 44, 14, b.bg, b.stroke, 1.6);
+        ctx.fillStyle = b.fg;
+        ctx.font = '800 14px sans-serif';
+        ctx.fillText(b.label, bx + b.w / 2, by + 22.5);
+        buttons.push({ x: bx, y: by, w: b.w, h: 44, onTap: b.onTap });
+        bx += b.w + gap;
+      });
     }
 
     platform.onTap((x, y) => {

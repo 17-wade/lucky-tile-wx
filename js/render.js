@@ -139,171 +139,243 @@
     ctx.fill();
   }
 
-  // [px, py, color] 坐标相对牌面中心归一化 (-1..1)
+  // [px, py, color] 坐标相对牌面中心归一化 (-1..1)，拉开间距确保 6/7/8/9 筒颗粒分明不粘连
   const TONG_PATTERNS = {
-    2: [[0, -0.46, C_GREEN], [0, 0.46, C_BLUE]],
-    3: [[-0.48, -0.52, C_BLUE], [0, 0, C_RED], [0.48, 0.52, C_GREEN]],
-    4: [[-0.44, -0.46, C_BLUE], [0.44, -0.46, C_GREEN], [-0.44, 0.46, C_GREEN], [0.44, 0.46, C_BLUE]],
-    5: [[-0.48, -0.5, C_BLUE], [0.48, -0.5, C_GREEN], [0, 0, C_RED], [-0.48, 0.5, C_GREEN], [0.48, 0.5, C_BLUE]],
-    6: [[-0.44, -0.58, C_GREEN], [0.44, -0.58, C_GREEN], [-0.44, 0.1, C_RED], [0.44, 0.1, C_RED], [-0.44, 0.62, C_RED], [0.44, 0.62, C_RED]],
-    7: [[-0.52, -0.66, C_GREEN], [0, -0.5, C_GREEN], [0.52, -0.34, C_GREEN], [-0.42, 0.18, C_RED], [0.42, 0.18, C_RED], [-0.42, 0.64, C_RED], [0.42, 0.64, C_RED]],
-    8: [[-0.44, -0.64, C_BLUE], [0.44, -0.64, C_BLUE], [-0.44, -0.22, C_BLUE], [0.44, -0.22, C_BLUE], [-0.44, 0.22, C_BLUE], [0.44, 0.22, C_BLUE], [-0.44, 0.64, C_BLUE], [0.44, 0.64, C_BLUE]],
+    2: [[0, -0.48, C_GREEN], [0, 0.48, C_BLUE]],
+    3: [[-0.56, -0.56, C_BLUE], [0, 0, C_RED], [0.56, 0.56, C_GREEN]],
+    4: [[-0.52, -0.48, C_BLUE], [0.52, -0.48, C_GREEN], [-0.52, 0.48, C_GREEN], [0.52, 0.48, C_BLUE]],
+    5: [[-0.56, -0.54, C_BLUE], [0.56, -0.54, C_GREEN], [0, 0, C_RED], [-0.56, 0.54, C_GREEN], [0.56, 0.54, C_BLUE]],
+    6: [[-0.52, -0.62, C_GREEN], [0.52, -0.62, C_GREEN], [-0.52, 0.1, C_RED], [0.52, 0.1, C_RED], [-0.52, 0.66, C_RED], [0.52, 0.66, C_RED]],
+    7: [[-0.76, -0.68, C_GREEN], [0, -0.5, C_GREEN], [0.76, -0.32, C_GREEN], [-0.52, 0.16, C_RED], [0.52, 0.16, C_RED], [-0.52, 0.68, C_RED], [0.52, 0.68, C_RED]],
+    8: [[-0.52, -0.7, C_BLUE], [0.52, -0.7, C_BLUE], [-0.52, -0.23, C_BLUE], [0.52, -0.23, C_BLUE], [-0.52, 0.23, C_BLUE], [0.52, 0.23, C_BLUE], [-0.52, 0.7, C_BLUE], [0.52, 0.7, C_BLUE]],
     9: [
-      [-0.56, -0.58, C_BLUE], [0, -0.58, C_BLUE], [0.56, -0.58, C_BLUE],
-      [-0.56, 0, C_RED], [0, 0, C_RED], [0.56, 0, C_RED],
-      [-0.56, 0.58, C_GREEN], [0, 0.58, C_GREEN], [0.56, 0.58, C_GREEN]
+      [-0.82, -0.64, C_BLUE], [0, -0.64, C_BLUE], [0.82, -0.64, C_BLUE],
+      [-0.82, 0, C_RED], [0, 0, C_RED], [0.82, 0, C_RED],
+      [-0.82, 0.64, C_GREEN], [0, 0.64, C_GREEN], [0.82, 0.64, C_GREEN]
     ]
   };
 
-  // ==================== 正宗麻将条子（竹节 + 幺鸡）绘制 ====================
+  // ==================== 正宗雕花麻将条子（收腰竹节 + 锦羽幺鸡）绘制 ====================
   function drawRealBamboo(ctx, x, y, w, h, color, angle = 0) {
     ctx.save();
     ctx.translate(x, y);
     if (angle) ctx.rotate(angle);
 
-    // 上下两段竹节主体
-    const r = w * 0.48;
-    fillRR(ctx, -w / 2, -h / 2, w, h, r, color);
+    const hw = w * 0.56; // 两端竹节骨节半宽
+    const ww = w * 0.38; // 中段收腰半宽
+    const hh = h * 0.5;
+    const capR = Math.min(hw * 0.85, hh * 0.28);
 
-    // 竹节两端略微加宽结节
-    fillRR(ctx, -w * 0.62, -h / 2, w * 1.24, Math.max(2, h * 0.2), r, color);
-    fillRR(ctx, -w * 0.62, h / 2 - Math.max(2, h * 0.2), w * 1.24, Math.max(2, h * 0.2), r, color);
+    // 1. 传统收腰雕花竹节轮廓（两端圆润微鼓、中腰内收）
+    ctx.beginPath();
+    ctx.moveTo(-hw, -hh + capR);
+    ctx.quadraticCurveTo(-hw, -hh, 0, -hh);
+    ctx.quadraticCurveTo(hw, -hh, hw, -hh + capR);
+    ctx.bezierCurveTo(hw, -hh * 0.35, ww, -hh * 0.22, ww, 0);
+    ctx.bezierCurveTo(ww, hh * 0.22, hw, hh * 0.35, hw, hh - capR);
+    ctx.quadraticCurveTo(hw, hh, 0, hh);
+    ctx.quadraticCurveTo(-hw, hh, -hw, hh - capR);
+    ctx.bezierCurveTo(-hw, hh * 0.35, -ww, hh * 0.22, -ww, 0);
+    ctx.bezierCurveTo(-ww, -hh * 0.22, -hw, -hh * 0.35, -hw, -hh + capR);
+    ctx.closePath();
 
-    // 中间白色竹节腰环
-    ctx.fillStyle = '#fffdf7';
-    ctx.fillRect(-w * 0.55, -Math.max(0.8, h * 0.06), w * 1.1, Math.max(1.6, h * 0.12));
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.16)';
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
 
-    // 竖向高光刻槽
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-    ctx.fillRect(-w * 0.12, -h * 0.36, Math.max(1, w * 0.24), h * 0.26);
-    ctx.fillRect(-w * 0.12, h * 0.1, Math.max(1, w * 0.24), h * 0.26);
+    // 2. 上下竹管内刻象牙白立体凹槽
+    const gw = Math.max(1.2, w * 0.25);
+    const gh = Math.max(2, h * 0.24);
+    fillRR(ctx, -gw / 2, -hh * 0.74, gw, gh, gw / 2, 'rgba(255, 253, 247, 0.82)');
+    fillRR(ctx, -gw / 2, hh * 0.26, gw, gh, gw / 2, 'rgba(255, 253, 247, 0.82)');
+
+    // 3. 中央双环竹节横纹（象牙白节缝 + 微弧形节环）
+    const gapH = Math.max(1.5, h * 0.085);
+    fillRR(ctx, -ww * 1.18, -gapH / 2, ww * 2.36, gapH, gapH / 2, '#fffdf7');
 
     ctx.restore();
   }
 
   function drawOneTiaoBird(ctx, cx, cy, w, h) {
-    // 传统幺鸡（翠绿+朱红麻雀造型，清晰好认）
+    // 传统国风锦羽幺鸡（孔雀尾羽 + 朱红金边翅 + 凤冠，大小牌皆清晰醒目）
     const s = Math.min(w, h);
     ctx.save();
     ctx.translate(cx, cy);
 
-    // 尾羽（翠绿+蓝）
+    // 1. 三层舒展尾羽（左下展开）
+    const plumes = [
+      { ang: 0.42, rx: s * 0.11, ry: s * 0.28, ox: -s * 0.18, oy: s * 0.2, col: '#0f766e' },
+      { ang: 0.68, rx: s * 0.1, ry: s * 0.3, ox: -s * 0.22, oy: s * 0.14, col: C_GREEN },
+      { ang: 0.18, rx: s * 0.09, ry: s * 0.25, ox: -s * 0.11, oy: s * 0.25, col: C_RED }
+    ];
+    plumes.forEach((p) => {
+      ctx.save();
+      ctx.translate(p.ox, p.oy);
+      ctx.rotate(p.ang);
+      ctx.fillStyle = p.col;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, p.rx, p.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // 尾羽金翠雀眼点缀
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(-s * 0.29, s * 0.26, Math.max(1.6, s * 0.055), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = C_RED;
+    ctx.beginPath();
+    ctx.arc(-s * 0.29, s * 0.26, Math.max(0.9, s * 0.028), 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. 金色双爪与翠竹底座
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = Math.max(1.3, s * 0.045);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.02, s * 0.2);
+    ctx.lineTo(-s * 0.03, s * 0.38);
+    ctx.moveTo(s * 0.1, s * 0.19);
+    ctx.lineTo(s * 0.11, s * 0.38);
+    ctx.stroke();
+
+    fillRR(ctx, -s * 0.2, s * 0.37, s * 0.46, Math.max(2.2, s * 0.065), 2, C_GREEN);
+
+    // 3. 饱满翠绿胸腹与脖颈
     ctx.fillStyle = C_GREEN;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.12, s * 0.18);
-    ctx.lineTo(-s * 0.32, s * 0.42);
-    ctx.lineTo(s * 0.02, s * 0.36);
+    ctx.ellipse(s * 0.03, s * 0.05, s * 0.24, s * 0.19, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 胸前暖金羽毛亮斑
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.ellipse(s * 0.16, s * 0.02, s * 0.09, s * 0.12, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. 朱红镶白边锦翅（层次分明）
+    ctx.save();
+    ctx.translate(0, s * 0.06);
+    ctx.rotate(-0.32);
+    ctx.fillStyle = C_RED;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s * 0.17, s * 0.11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fffdf7';
+    ctx.lineWidth = Math.max(1, s * 0.03);
+    ctx.stroke();
+
+    // 翅中金纹
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = Math.max(0.9, s * 0.026);
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.09, 0);
+    ctx.lineTo(s * 0.09, 0);
+    ctx.stroke();
+    ctx.restore();
+
+    // 5. 凤首与三羽红冠
+    const hx = s * 0.11;
+    const hy = -s * 0.19;
+    ctx.fillStyle = C_RED;
+    [[-0.1, -0.17], [-0.03, -0.2], [0.04, -0.16]].forEach(([dx, dy]) => {
+      ctx.beginPath();
+      ctx.arc(hx + s * dx, hy + s * dy, Math.max(1.5, s * 0.046), 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    ctx.fillStyle = C_GREEN;
+    ctx.beginPath();
+    ctx.arc(hx, hy, s * 0.145, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 金色弯喙
+    ctx.fillStyle = '#ea580c';
+    ctx.beginPath();
+    ctx.moveTo(hx + s * 0.12, hy - s * 0.04);
+    ctx.lineTo(hx + s * 0.28, hy + s * 0.01);
+    ctx.lineTo(hx + s * 0.12, hy + s * 0.06);
     ctx.closePath();
     ctx.fill();
 
-    // 身体（圆润翠绿）
-    ctx.fillStyle = C_GREEN;
-    ctx.beginPath();
-    ctx.ellipse(0, s * 0.08, s * 0.25, s * 0.2, -0.25, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 朱红翅膀斑纹
-    ctx.fillStyle = C_RED;
-    ctx.beginPath();
-    ctx.ellipse(-s * 0.02, s * 0.08, s * 0.14, s * 0.1, -0.35, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 头部
-    ctx.fillStyle = C_GREEN;
-    ctx.beginPath();
-    ctx.arc(s * 0.12, -s * 0.18, s * 0.15, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 红冠
-    ctx.fillStyle = C_RED;
-    ctx.beginPath();
-    ctx.arc(s * 0.09, -s * 0.33, s * 0.06, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 嘴巴
-    ctx.fillStyle = '#d97706';
-    ctx.beginPath();
-    ctx.moveTo(s * 0.24, -s * 0.2);
-    ctx.lineTo(s * 0.38, -s * 0.15);
-    ctx.lineTo(s * 0.24, -s * 0.11);
-    ctx.closePath();
-    ctx.fill();
-
-    // 眼睛
+    // 灵动白眼圈与黑瞳
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(s * 0.16, -s * 0.2, Math.max(1.5, s * 0.05), 0, Math.PI * 2);
+    ctx.arc(hx + s * 0.03, hy - s * 0.02, Math.max(1.8, s * 0.056), 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = C_INK;
     ctx.beginPath();
-    ctx.arc(s * 0.17, -s * 0.2, Math.max(0.8, s * 0.025), 0, Math.PI * 2);
+    ctx.arc(hx + s * 0.04, hy - s * 0.02, Math.max(1, s * 0.03), 0, Math.PI * 2);
     ctx.fill();
-
-    // 小爪
-    ctx.strokeStyle = '#b45309';
-    ctx.lineWidth = Math.max(1.2, s * 0.04);
-    ctx.beginPath();
-    ctx.moveTo(0, s * 0.26);
-    ctx.lineTo(0, s * 0.4);
-    ctx.moveTo(s * 0.1, s * 0.25);
-    ctx.lineTo(s * 0.12, s * 0.39);
-    ctx.stroke();
 
     ctx.restore();
   }
 
   function drawTiaoPattern(ctx, num, cx, cy, fw, fh) {
     if (num === 1) {
-      drawOneTiaoBird(ctx, cx, cy + fh * 0.02, fw, fh);
+      drawOneTiaoBird(ctx, cx, cy + fh * 0.01, fw * 1.06, fh * 1.06);
       return;
     }
 
-    const bw = Math.max(3.2, fw * 0.135);
-    const bh2 = fh * 0.34;
-    const bh3 = fh * 0.24;
+    // 传统麻将条子正宗配色：2/3/4/6/8 全翠绿，5 中红四绿，7 顶红六绿，9 中列红两侧绿
+    const bw = Math.max(3.8, fw * 0.155);
+    const bh2 = fh * 0.375;
+    const bh3 = fh * 0.262;
 
     if (num === 2) {
-      drawRealBamboo(ctx, cx, cy - fh * 0.22, bw * 1.15, bh2, C_BLUE);
-      drawRealBamboo(ctx, cx, cy + fh * 0.22, bw * 1.15, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx, cy - fh * 0.235, bw * 1.15, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx, cy + fh * 0.235, bw * 1.15, bh2, C_GREEN);
     } else if (num === 3) {
-      drawRealBamboo(ctx, cx, cy - fh * 0.22, bw * 1.1, bh2, C_BLUE);
-      drawRealBamboo(ctx, cx - fw * 0.24, cy + fh * 0.22, bw * 1.1, bh2, C_GREEN);
-      drawRealBamboo(ctx, cx + fw * 0.24, cy + fh * 0.22, bw * 1.1, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx, cy - fh * 0.235, bw * 1.12, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx - fw * 0.24, cy + fh * 0.235, bw * 1.12, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx + fw * 0.24, cy + fh * 0.235, bw * 1.12, bh2, C_GREEN);
     } else if (num === 4) {
-      drawRealBamboo(ctx, cx - fw * 0.22, cy - fh * 0.22, bw * 1.05, bh2, C_GREEN);
-      drawRealBamboo(ctx, cx + fw * 0.22, cy - fh * 0.22, bw * 1.05, bh2, C_BLUE);
-      drawRealBamboo(ctx, cx - fw * 0.22, cy + fh * 0.22, bw * 1.05, bh2, C_BLUE);
-      drawRealBamboo(ctx, cx + fw * 0.22, cy + fh * 0.22, bw * 1.05, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx - fw * 0.23, cy - fh * 0.235, bw * 1.06, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx + fw * 0.23, cy - fh * 0.235, bw * 1.06, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx - fw * 0.23, cy + fh * 0.235, bw * 1.06, bh2, C_GREEN);
+      drawRealBamboo(ctx, cx + fw * 0.23, cy + fh * 0.235, bw * 1.06, bh2, C_GREEN);
     } else if (num === 5) {
-      drawRealBamboo(ctx, cx - fw * 0.28, cy - fh * 0.23, bw, bh2 * 0.94, C_GREEN);
-      drawRealBamboo(ctx, cx + fw * 0.28, cy - fh * 0.23, bw, bh2 * 0.94, C_BLUE);
-      drawRealBamboo(ctx, cx, cy, bw, bh2 * 0.94, C_RED);
-      drawRealBamboo(ctx, cx - fw * 0.28, cy + fh * 0.23, bw, bh2 * 0.94, C_BLUE);
-      drawRealBamboo(ctx, cx + fw * 0.28, cy + fh * 0.23, bw, bh2 * 0.94, C_GREEN);
+      drawRealBamboo(ctx, cx - fw * 0.29, cy - fh * 0.235, bw, bh2 * 0.96, C_GREEN);
+      drawRealBamboo(ctx, cx + fw * 0.29, cy - fh * 0.235, bw, bh2 * 0.96, C_GREEN);
+      drawRealBamboo(ctx, cx, cy, bw * 1.04, bh2 * 0.96, C_RED);
+      drawRealBamboo(ctx, cx - fw * 0.29, cy + fh * 0.235, bw, bh2 * 0.96, C_GREEN);
+      drawRealBamboo(ctx, cx + fw * 0.29, cy + fh * 0.235, bw, bh2 * 0.96, C_GREEN);
     } else if (num === 6) {
-      [-0.28, 0, 0.28].forEach((ox) => {
-        drawRealBamboo(ctx, cx + fw * ox, cy - fh * 0.22, bw * 0.95, bh2 * 0.96, C_GREEN);
-        drawRealBamboo(ctx, cx + fw * ox, cy + fh * 0.22, bw * 0.95, bh2 * 0.96, C_GREEN);
+      [-0.29, 0, 0.29].forEach((ox) => {
+        drawRealBamboo(ctx, cx + fw * ox, cy - fh * 0.235, bw * 0.96, bh2 * 0.96, C_GREEN);
+        drawRealBamboo(ctx, cx + fw * ox, cy + fh * 0.235, bw * 0.96, bh2 * 0.96, C_GREEN);
       });
     } else if (num === 7) {
-      drawRealBamboo(ctx, cx, cy - fh * 0.31, bw * 0.95, bh3, C_RED);
-      [-0.28, 0, 0.28].forEach((ox) => {
-        drawRealBamboo(ctx, cx + fw * ox, cy + fh * 0.01, bw * 0.92, bh3, C_BLUE);
-        drawRealBamboo(ctx, cx + fw * ox, cy + fh * 0.31, bw * 0.92, bh3, C_GREEN);
+      drawRealBamboo(ctx, cx, cy - fh * 0.325, bw * 1.02, bh3, C_RED);
+      [-0.29, 0, 0.29].forEach((ox) => {
+        drawRealBamboo(ctx, cx + fw * ox, cy + fh * 0.005, bw * 0.94, bh3, C_GREEN);
+        drawRealBamboo(ctx, cx + fw * ox, cy + fh * 0.325, bw * 0.94, bh3, C_GREEN);
       });
     } else if (num === 8) {
-      // 经典八条 M/W 造型
-      [-0.3, 0, 0.3].forEach((ox) => {
-        drawRealBamboo(ctx, cx + fw * ox, cy - fh * 0.28, bw * 0.88, bh3, C_GREEN);
-        drawRealBamboo(ctx, cx + fw * ox, cy + fh * 0.28, bw * 0.88, bh3, C_BLUE);
-      });
-      drawRealBamboo(ctx, cx - fw * 0.16, cy, bw * 0.85, bh3 * 0.92, C_GREEN, 0.55);
-      drawRealBamboo(ctx, cx + fw * 0.16, cy, bw * 0.85, bh3 * 0.92, C_GREEN, -0.55);
+      // 经典正宗八条：上 M 下 W 对称全翠绿造型（不重叠、极具辨识度）
+      const topY = cy - fh * 0.23;
+      const botY = cy + fh * 0.23;
+      const bh8 = fh * 0.355;
+      const bh8Slant = fh * 0.365;
+      // 上排 M (| \ / |)
+      drawRealBamboo(ctx, cx - fw * 0.33, topY, bw * 0.9, bh8, C_GREEN, 0);
+      drawRealBamboo(ctx, cx - fw * 0.12, topY, bw * 0.86, bh8Slant, C_GREEN, 0.39);
+      drawRealBamboo(ctx, cx + fw * 0.12, topY, bw * 0.86, bh8Slant, C_GREEN, -0.39);
+      drawRealBamboo(ctx, cx + fw * 0.33, topY, bw * 0.9, bh8, C_GREEN, 0);
+      // 下排 W (| / \ |)
+      drawRealBamboo(ctx, cx - fw * 0.33, botY, bw * 0.9, bh8, C_GREEN, 0);
+      drawRealBamboo(ctx, cx - fw * 0.12, botY, bw * 0.86, bh8Slant, C_GREEN, -0.39);
+      drawRealBamboo(ctx, cx + fw * 0.12, botY, bw * 0.86, bh8Slant, C_GREEN, 0.39);
+      drawRealBamboo(ctx, cx + fw * 0.33, botY, bw * 0.9, bh8, C_GREEN, 0);
     } else if (num === 9) {
-      const cols = [[-0.29, C_GREEN], [0, C_RED], [0.29, C_BLUE]];
-      [-0.3, 0, 0.3].forEach((oy) => {
+      // 经典九条：中列朱红、两侧翠绿
+      const cols = [[-0.3, C_GREEN], [0, C_RED], [0.3, C_GREEN]];
+      [-0.32, 0, 0.32].forEach((oy) => {
         cols.forEach(([ox, col]) => {
-          drawRealBamboo(ctx, cx + fw * ox, cy + fh * oy, bw * 0.88, bh3, col);
+          drawRealBamboo(ctx, cx + fw * ox, cy + fh * oy, bw * 0.92, bh3, col);
         });
       });
     }
@@ -321,6 +393,7 @@
       lipColor = '#0f766e',
       small = false,
       wildBadge = '混',
+      showWildBadge = true,
       jiQiangBadge = ''
     } = opts;
 
@@ -379,14 +452,14 @@
     ctx.textBaseline = 'middle';
 
     // 左上角清晰小数字角标（万/筒/条，防误认 6/7/8/9）
-    if (tileId >= 0 && tileId <= 26 && !isDingque && w >= 30) {
+    if (tileId >= 0 && tileId <= 26 && !isDingque && w >= 28) {
       const idxNum = (tileId % 9) + 1;
       ctx.save();
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillStyle = tileId <= 8 ? 'rgba(185, 28, 28, 0.72)' : tileId <= 17 ? 'rgba(29, 78, 216, 0.72)' : 'rgba(21, 128, 61, 0.78)';
-      ctx.font = `800 ${Math.max(8.5, Math.round(w * 0.2))}px sans-serif`;
-      ctx.fillText(String(idxNum), x + 3.5, ty + 2.5);
+      ctx.fillStyle = tileId <= 8 ? 'rgba(185, 28, 28, 0.84)' : tileId <= 17 ? 'rgba(29, 78, 216, 0.84)' : 'rgba(21, 128, 61, 0.88)';
+      ctx.font = `800 ${Math.max(9, Math.round(w * 0.21))}px sans-serif`;
+      ctx.fillText(String(idxNum), x + 3.5, ty + 2);
       ctx.restore();
     }
 
@@ -394,28 +467,30 @@
       // 万子：深墨数字 + 朱红「萬」
       const labels = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
       ctx.fillStyle = C_INK;
-      ctx.font = `900 ${Math.round(w * 0.44)}px "Songti SC", "STSong", "PingFang SC", serif`;
+      ctx.font = `900 ${Math.round(w * 0.46)}px "Songti SC", "STSong", "PingFang SC", serif`;
       ctx.fillText(labels[tileId], cx, cy - faceH * 0.18);
 
       ctx.fillStyle = C_RED;
-      ctx.font = `900 ${Math.round(w * 0.4)}px "Songti SC", "STSong", "PingFang SC", serif`;
+      ctx.font = `900 ${Math.round(w * 0.42)}px "Songti SC", "STSong", "PingFang SC", serif`;
       ctx.fillText('萬', cx, cy + faceH * 0.21);
     } else if (tileId >= 9 && tileId <= 17) {
       // 筒子：正宗同心圆彩饼
       const num = tileId - 8;
       if (num === 1) {
-        drawOneTong(ctx, cx, cy, Math.min(fw, fh) * 0.39);
+        drawOneTong(ctx, cx, cy, Math.min(fw, fh) * 0.42);
       } else {
         const pts = TONG_PATTERNS[num];
-        const spanX = fw * 0.34;
-        const spanY = fh * 0.36;
+        const spanX = fw * 0.36;
+        const spanY = fh * 0.39;
         const dotR = num >= 8
-          ? Math.min(fw, fh) * 0.125
-          : num >= 6
-            ? Math.min(fw, fh) * 0.145
-            : num >= 4
-              ? Math.min(fw, fh) * 0.165
-              : Math.min(fw, fh) * 0.195;
+          ? Math.min(fw * 0.135, fh * 0.088)
+          : num === 7
+            ? Math.min(fw * 0.138, fh * 0.095)
+            : num === 6
+              ? Math.min(fw * 0.155, fh * 0.104)
+              : num >= 4
+                ? Math.min(fw, fh) * 0.18
+                : Math.min(fw, fh) * 0.21;
         pts.forEach(([px, py, col]) => {
           drawMahjongCircle(ctx, cx + px * spanX, cy + py * spanY, dotR, col);
         });
@@ -429,41 +504,47 @@
       const ch = honors[tileId - 27];
       if (ch === '白') {
         // 正宗双线蓝框白板
-        const bx = x + w * 0.19;
-        const by = ty + faceH * 0.15;
-        const bw = w * 0.62;
-        const bh = faceH * 0.7;
-        fillRR(ctx, bx, by, bw, bh, 3, '#f8fafc', C_BLUE, Math.max(1.6, w * 0.048));
-        fillRR(ctx, bx + 3, by + 3, bw - 6, bh - 6, 2, null, '#60a5fa', 1);
+        const bx = x + w * 0.17;
+        const by = ty + faceH * 0.14;
+        const bw = w * 0.66;
+        const bh = faceH * 0.72;
+        fillRR(ctx, bx, by, bw, bh, 3.5, '#f8fafc', C_BLUE, Math.max(1.8, w * 0.052));
+        fillRR(ctx, bx + 3, by + 3, bw - 6, bh - 6, 2, null, '#60a5fa', 1.1);
       } else {
         ctx.fillStyle = ch === '中' ? C_RED : ch === '發' ? C_GREEN : C_INK;
-        ctx.font = `900 ${Math.round(w * 0.56)}px "Songti SC", "STSong", "PingFang SC", serif`;
+        ctx.font = `900 ${Math.round(w * 0.6)}px "Songti SC", "STSong", "PingFang SC", serif`;
         ctx.fillText(ch, cx, cy + 1);
       }
     }
 
-    // 右上角 混牌 / 宝牌 / 鸡枪 徽章
-    if (isWild) {
-      const bs = small ? 13 : 17;
-      fillRR(ctx, x + w - bs - 2, ty + 2, bs, bs, 4, '#f59e0b');
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `800 ${small ? 8.5 : 10.5}px sans-serif`;
-      ctx.fillText(wildBadge, x + w - bs / 2 - 2, ty + bs / 2 + 2.5);
-    } else if (jiQiangBadge) {
-      const bs = small ? 13 : 16;
-      fillRR(ctx, x + w - bs - 2, ty + 2, bs, bs, 4, jiQiangBadge === '鸡' ? '#e11d48' : '#7c3aed');
+    // 右上角外贴边角标（混牌 / 宝牌 / 鸡枪），微移至右上边角不遮挡牌面数字与花纹
+    if (isWild && showWildBadge && wildBadge) {
+      const bs = small ? 12 : 15;
+      const bx = x + w - bs + 2;
+      const by = ty - 3;
+      fillRR(ctx, bx, by, bs, bs, 4, '#ea580c', '#fffbeb', 1);
       ctx.fillStyle = '#ffffff';
       ctx.font = `800 ${small ? 8 : 10}px sans-serif`;
-      ctx.fillText(jiQiangBadge, x + w - bs / 2 - 2, ty + bs / 2 + 2.5);
+      ctx.fillText(wildBadge, bx + bs / 2, by + bs / 2 + 0.5);
+    } else if (jiQiangBadge) {
+      const bs = small ? 12 : 15;
+      const bx = x + w - bs + 2;
+      const by = ty - 3;
+      fillRR(ctx, bx, by, bs, bs, 4, jiQiangBadge === '鸡' ? '#e11d48' : '#7c3aed', '#ffffff', 0.9);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${small ? 8 : 9.5}px sans-serif`;
+      ctx.fillText(jiQiangBadge, bx + bs / 2, by + bs / 2 + 0.5);
     }
 
     // 左上角 定缺提示标签
     if (isDingque) {
-      const bs = small ? 12 : 16;
-      fillRR(ctx, x + 2, ty + 2, bs, bs, 4, '#e11d48');
+      const bs = small ? 12 : 15;
+      const bx = x - 2;
+      const by = ty - 3;
+      fillRR(ctx, bx, by, bs, bs, 4, '#e11d48', '#ffffff', 0.9);
       ctx.fillStyle = '#ffffff';
-      ctx.font = `800 ${small ? 8 : 10}px sans-serif`;
-      ctx.fillText('缺', x + bs / 2 + 2, ty + bs / 2 + 2.5);
+      ctx.font = `800 ${small ? 8 : 9.5}px sans-serif`;
+      ctx.fillText('缺', bx + bs / 2, by + bs / 2 + 0.5);
     }
 
     ctx.restore();
