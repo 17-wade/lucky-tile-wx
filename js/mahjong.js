@@ -41,10 +41,10 @@
       tag: '混牌百搭 · 鸡牌加番 · 站着提 · 胡后翻宝',
       desc: '136张。翻牌下张为混、其余对应2张为鸡；点炮须开门，自摸可不开门(站着提+1番)，胡后翻宝算宝分！',
       rulesDetail: [
-        '• 混牌与鸡牌：翻牌下张为【混】(万能牌，不可打不可吃碰杠，误打不能胡)。序数牌另两花色同点为【鸡】；风牌(如揭东→南混，西北为鸡)；箭牌(如揭中→发混，中白为鸡)，每张鸡+1番（无“枪”）。',
-        '• 胡牌条件：点炮须开门(七对除外)；自摸可不开门，额外+1番称为【站着提】！须三色齐(飘胡/手把一/七对免) + 带幺九(七对/飘胡免)。',
-        '• 15+项叠加番：自摸/庄家/站着提/闭门/点炮/杠开/海底捞/四归一/二八/鸡牌/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
-        '• 坐庄与结算：余16张黄庄(打混每张+2)；点炮包三家、输光掉底不负分；胡牌后翻牌墙下张计【宝分】(中3张满宝)！'
+        '• 混牌与鸡牌：翻牌下张为【混】(万能牌，不可打不可吃碰杠，误打不能胡，可顶幺九)。序数牌另两花色同点为【鸡】；风牌/箭牌按循环定混与鸡，每张鸡+1番。',
+        '• 胡牌条件：点炮须开门，自摸可【站着提】(+1番)；正常须三色齐 + 带幺九(1/9/东南西北中发白/混均可顶幺九) + 有大叉(碰/刻/杠，东南西北中发白作掌可免叉)；七对、飘胡可缺门缺幺九！',
+        '• 特色番型：自摸/庄家/站着提/闭门/点炮/杠上开花(×2)/海底捞/四归一/二八/鸡牌/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
+        '• 杠牌与结算：暗杠不对他人亮牌，杠后从牌尾补抓1张；余16张黄庄(打混每张+2)，胡后翻宝计【宝分】(中3张满宝)！'
       ],
       hasHonors: true,
       hasWild: true,
@@ -62,10 +62,10 @@
       tag: '带混 · 可吃开门 · 清一色/三门全',
       desc: '136张带混(翻牌下张)。可吃可碰杠；须开门(吃/碰/明杠，七对除外)且清一色或三门全；清一色/碰碰胡翻番！',
       rulesDetail: [
-        '• 混牌与动作：开局翻1张，下张为【混】百搭(如翻7万则8万为混)；可吃上家、碰、明暗杠。',
-        '• 胡牌门槛：须开门(吃/碰/明杠均可开门，七对除外) + 只能【清一色】或【万筒条三门都有】（不能两门缺一）。',
+        '• 混牌与动作：开局翻1张，下张为【混】百搭(如翻7万则8万为混)；可吃上家、碰、明暗杠与补杠。',
+        '• 胡牌门槛：须开门(吃/碰/明杠均可开门，七对除外) + 只能【清一色(可含中发白东南西北)】或【万筒条三门都有】。',
         '• 翻番规则：清一色翻番(×2)、全是碰牌/碰碰胡翻番(×2)、自摸(+1番)、七对(+1番)均可叠加！',
-        '• 独立杠分：明杠1底分、暗杠2底分(多一倍)；起手或首摸凑齐【中发白】算明杠、【东西南北】算暗杠，亮出补牌！'
+        '• 独立杠分：明杠/补杠1底分、暗杠2底分(多一倍)；起手凑齐【中发白】算明杠、【东西南北】算暗杠，亮出计分！'
       ],
       hasHonors: true,
       hasWild: true,
@@ -439,7 +439,14 @@
     function scoreCandidate(cand) {
       const totalTriplets = cand.tripletCount + meldTriplets;
       const chaFan = totalTriplets >= 4 ? 2 : totalTriplets === 3 ? 1 : 0;
+      // 优先选择满足「有大叉（碰/杠/刻）或东南西北中发白/双混作掌」的合法拆法，避免高番拆解误漏合法胡牌
+      const candHasChaOrHonorPair = meldTriplets > 0
+        || cand.hasTripletInHand
+        || cand.isPiao
+        || (cand.pairTile >= 27 && cand.pairTile <= 33)
+        || cand.pairTile === -1;
       return (cand.isPiao ? 1000 : 0)
+        + (candHasChaOrHonorPair ? 200 : 0)
         + (chaFan + cand.erBaCount) * 20
         + cand.tripletCount * 2
         + (cand.hasTripletInHand ? 1 : 0);
@@ -521,10 +528,23 @@
       ];
     }
     if (rid === 'liaoyang') {
+      const wId = extra.wildId !== undefined ? extra.wildId : -1;
+      const lySuits = new Set(allTiles.filter((id) => id !== wId).map((id) => getSuit(id)));
+      const lyThreeSuits = lySuits.has('wan') && lySuits.has('tong') && lySuits.has('tiao');
+      // 辽阳：1/9、东南西北中发白、以及混牌均可顶幺九
+      const lyHasYJ = allTiles.some((id) => isYaoJiu(id) || (wId >= 0 && id === wId));
+      // 辽阳：有大叉（碰/杠/刻子）或东南西北中发白作掌（含字牌+混或双混）即可免叉
+      const wildCnt = wId >= 0 ? hand.filter((id) => id === wId).length : 0;
+      const hasHonorPairPossible = [27, 28, 29, 30, 31, 32, 33].some((h) => {
+        if (h === wId) return false;
+        return counts[h] >= 2 || (counts[h] === 1 && wildCnt >= 1);
+      }) || wildCnt >= 2;
+      const lyHasCha = meldTriplet || handTriplet || hasHonorPairPossible;
       const list = [
         { key: 'open', label: opened ? '已开门' : '站着提(自摸)', ok: opened },
-        { key: 'three', label: '三色齐', ok: hasThreeSuits },
-        { key: 'yj', label: '带幺九', ok: hasYJ }
+        { key: 'three', label: '三色齐', ok: lyThreeSuits },
+        { key: 'yj', label: '带幺九', ok: lyHasYJ },
+        { key: 'cha', label: '有叉/字掌', ok: lyHasCha }
       ];
       if (extra.discardedHun) {
         list.push({ key: 'ban', label: '误打混禁胡', ok: false });
@@ -535,7 +555,8 @@
       const nonWild = extra.wildId >= 0 ? allTiles.filter((id) => id !== extra.wildId) : allTiles;
       const nwSuits = new Set(nonWild.map((id) => getSuit(id)));
       const numSuits = ['wan', 'tong', 'tiao'].filter((s) => nwSuits.has(s)).length;
-      const isQingYiSe = numSuits === 1 && !nwSuits.has('honor');
+      // 贾家湾玩法：清一色允许包含中发白、东南西北（仅要求万/筒/条序数花色不超过1门）
+      const isQingYiSe = numSuits <= 1;
       const isThreeAll = numSuits === 3;
       return [
         { key: 'open', label: '开门(七对免)', ok: opened },
@@ -588,25 +609,30 @@
       // 1. 必须开门（吃/碰/明杠）；仅七对或自摸(站着提)可不开门
       if (!hasOpenDoor(melds) && !isSevenPairs && !opts.isSelfDraw) return false;
 
-      // 2. 必须三色齐（万筒条都有），飘胡、手把一、七对可例外
+      // 2. 正常情况下不能缺门（万筒条三色齐）；七对、碰碰胡（飘胡）、手把一可缺门
       const suits = new Set(allTiles.filter((id) => id !== wildId).map((id) => getSuit(id)));
       const hasThreeSuits = suits.has('wan') && suits.has('tong') && suits.has('tiao');
       if (!hasThreeSuits && !shape.isPiao && !isHandOne && !isSevenPairs) return false;
 
-      // 3. 幺九限制（1/9或字牌），七对、飘胡可缺
-      const hasYJ = allTiles.some((id) => isYaoJiu(id));
+      // 3. 正常情况下不能缺幺九（1/9、东南西北中发白、混牌均可顶幺九）；七对、飘胡可缺幺九
+      const hasYJ = allTiles.some((id) => isYaoJiu(id) || (wildId >= 0 && id === wildId));
       if (!hasYJ && !isSevenPairs && !shape.isPiao) return false;
+
+      // 4. 正常情况下须有大叉（碰牌/杠牌/手牌刻子）；若东南西北中发白作掌（或双混作掌）、七对、飘胡则可不用大叉
+      const meldTriplet = melds.some((m) => m.type === 'pong' || m.type === 'kong' || (!m.type && (m.count || 3) >= 3));
+      const isHonorPair = (shape.pairTile >= 27 && shape.pairTile <= 33) || shape.pairTile === -1;
+      const hasChaOrHonorPair = meldTriplet || shape.hasTripletInHand || shape.isPiao || isSevenPairs || isHonorPair;
+      if (!hasChaOrHonorPair) return false;
     } else if (rulesetId === 'jiajiawan') {
       const isSevenPairs = shape.type === '七小对' || shape.type === '龙七对';
       // 1. 不开门不能胡（吃、碰、明杠均可开门，七对除外）
       if (!hasOpenDoor(melds) && !isSevenPairs) return false;
 
-      // 2. 只能清一色（纯单一花色无字牌）或者三门都有（万筒条全齐）
+      // 2. 只能清一色（允许包含中发白、东南西北，即序数花色<=1门）或者三门都有（万筒条全齐）
       const nonWild = wildId >= 0 ? allTiles.filter((id) => id !== wildId) : allTiles;
       const suits = new Set(nonWild.map((id) => getSuit(id)));
-      const hasHonor = suits.has('honor');
       const numSuits = ['wan', 'tong', 'tiao'].filter((s) => suits.has(s)).length;
-      const isQingYiSe = numSuits === 1 && !hasHonor;
+      const isQingYiSe = numSuits <= 1;
       const isThreeAll = numSuits === 3;
       if (!isQingYiSe && !isThreeAll) return false;
     }
@@ -630,7 +656,8 @@
       const nonWild = wildId >= 0 ? allTiles.filter((id) => id !== wildId) : allTiles;
       const suits = new Set(nonWild.map((id) => getSuit(id)));
       const numSuits = ['wan', 'tong', 'tiao'].filter((s) => suits.has(s)).length;
-      const isQingYiSe = numSuits === 1 && !suits.has('honor');
+      // 贾家湾玩法：清一色可包含中发白、东南西北
+      const isQingYiSe = numSuits <= 1;
       const isSevenPairs = res.type === '七小对' || res.type === '龙七对';
 
       if (isSelfDraw) {
@@ -649,8 +676,12 @@
         tags.push('七对 +1番');
         fan += 1;
       }
+      if (extra.isKongWin) {
+        tags.push('杠上开花 翻倍(×2)');
+        fan += 1;
+      }
 
-      // 杠牌独立计算（不混入番数）：明杠(含中发白) 1底分(8豆)，暗杠(含东西南北) 2底分(16豆，多一倍)
+      // 杠牌独立计算（不混入番数）：明杠(含中发白) 1底分(8分)，暗杠(含东西南北) 2底分(16分，多一倍)
       let mingKongCnt = 0;
       let anKongCnt = 0;
       (melds || []).forEach((m) => {
@@ -662,7 +693,8 @@
       if (anKongCnt > 0) tags.push(`暗杠×${anKongCnt} (+${anKongCnt * 16}杠分)`);
       if (tags.length === 0) tags.push('平胡 1番');
 
-      const mult = Math.pow(2, Math.min(4, fan - 1));
+      const baseMult = Math.pow(2, Math.min(4, Math.max(0, fan - 1 - (extra.isKongWin ? 1 : 0))));
+      const mult = extra.isKongWin ? baseMult * 2 : baseMult;
       const baseCoins = 8 * mult;
       return {
         fan,
@@ -705,7 +737,7 @@
       }
 
       if (extra.isKongWin) {
-        tags.push('杠开 +1番');
+        tags.push('杠上开花 翻倍(×2)');
         fan += 1;
       }
 
@@ -794,7 +826,8 @@
         }
       }
 
-      const mult = Math.pow(2, Math.min(4, fan - 1));
+      const baseMult = Math.pow(2, Math.min(4, Math.max(0, fan - 1 - (extra.isKongWin ? 1 : 0))));
+      const mult = extra.isKongWin ? baseMult * 2 : baseMult;
       const baseCoins = 5 * mult;
       return {
         fan,
@@ -815,6 +848,11 @@
 
     if (isSelfDraw) {
       tags.push('自摸 +1番');
+      fan += 1;
+    }
+
+    if (extra.isKongWin) {
+      tags.push('杠上开花 翻倍(×2)');
       fan += 1;
     }
 
@@ -892,7 +930,8 @@
     }
 
     if (tags.length === 0) tags.push('平胡 1番');
-    const mult = Math.pow(2, Math.min(4, fan - 1));
+    const baseMult = Math.pow(2, Math.min(4, Math.max(0, fan - 1 - (extra.isKongWin ? 1 : 0))));
+    const mult = extra.isKongWin ? baseMult * 2 : baseMult;
     return {
       fan,
       mult,
