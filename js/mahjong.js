@@ -1,7 +1,7 @@
 /**
  * 正宗地方麻将规则引擎：支持 万(0-8) / 筒(9-17) / 条(18-26) / 字(27-33)
  * 1. 沈阳麻将：136张无百搭，可吃/碰/杠/旋风杠/喜杠，胡牌需过四关（开门 + 三色全 + 带幺九 + 有叉），夹胡/飘胡/手把一
- * 2. 辽阳麻将：136张带混百搭，鸡枪加番，须开门+三色齐+带幺九(七对/飘胡例外)，胡后翻宝算宝分
+ * 2. 辽阳麻将：136张带混百搭，鸡牌加番(无枪)，点炮须开门/自摸站着提+1番，三色齐+带幺九(七对/飘胡例外)，胡后翻宝算宝分
  * 3. 贾家湾玩法：136张带混百搭，可吃碰杠开门(七对免)，仅清一色或三门全，独立杠分
  * 4. 四川麻将：108张无字牌，不可吃，开局定缺 + 血战到底 + 刮风下雨
  */
@@ -38,12 +38,12 @@
     liaoyang: {
       id: 'liaoyang',
       name: '辽阳麻将',
-      tag: '混牌百搭 · 鸡枪加番 · 胡后翻宝',
-      desc: '136张。翻牌下张为混、同点异花为鸡枪；须开门+三色齐+幺九(七对/飘胡例外)，胡后翻宝算宝分！',
+      tag: '混牌百搭 · 鸡牌加番 · 站着提 · 胡后翻宝',
+      desc: '136张。翻牌下张为混、其余对应2张为鸡；点炮须开门，自摸可不开门(站着提+1番)，胡后翻宝算宝分！',
       rulesDetail: [
-        '• 混牌与鸡枪：开局翻1张牌，下张为【混】(万能牌，不可打不可吃碰杠，误打不能胡)；另外两花色同点为【鸡枪】(+1番/张)。',
-        '• 胡牌条件：须开门(吃/碰/明杠，仅七对可闭门) + 三色齐(飘胡/手把一/七对免) + 带幺九(七对/飘胡免)。',
-        '• 15项叠加番：自摸/庄家/闭门/点炮/杠开/海底捞/四归一/二八掌/鸡枪/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
+        '• 混牌与鸡牌：翻牌下张为【混】(万能牌，不可打不可吃碰杠，误打不能胡)。序数牌另两花色同点为【鸡】；风牌(如揭东→南混，西北为鸡)；箭牌(如揭中→发混，中白为鸡)，每张鸡+1番（无“枪”）。',
+        '• 胡牌条件：点炮须开门(七对除外)；自摸可不开门，额外+1番称为【站着提】！须三色齐(飘胡/手把一/七对免) + 带幺九(七对/飘胡免)。',
+        '• 15+项叠加番：自摸/庄家/站着提/闭门/点炮/杠开/海底捞/四归一/二八/鸡牌/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
         '• 坐庄与结算：余16张黄庄(打混每张+2)；点炮包三家、输光掉底不负分；胡牌后翻牌墙下张计【宝分】(中3张满宝)！'
       ],
       hasHonors: true,
@@ -145,18 +145,32 @@
   }
 
   /**
-   * 辽阳麻将：根据翻牌计算「鸡枪」（另外两种花色同点数牌）
+   * 辽阳麻将：根据翻牌计算「鸡牌」（无“枪”概念，全部统称为鸡）
+   * - 序数牌(0..26)：另外两种花色同点数牌
+   * - 风牌(27..30)：如揭东(27) → 南(28)为混，西(29)、北(30)为鸡
+   * - 箭牌(31..33)：如揭中(31) → 发(32)为混，中(31)、白(33)为鸡
    */
-  function getJiQiangTiles(flipId) {
-    if (flipId < 0 || flipId >= 27) return [];
-    const numIdx = flipId % 9;
-    const flipSuitIdx = Math.floor(flipId / 9); // 0=wan, 1=tong, 2=tiao
-    const res = [];
-    for (let s = 0; s < 3; s++) {
-      if (s !== flipSuitIdx) res.push(s * 9 + numIdx);
+  function getJiTiles(flipId) {
+    if (flipId >= 0 && flipId < 27) {
+      const numIdx = flipId % 9;
+      const flipSuitIdx = Math.floor(flipId / 9); // 0=wan, 1=tong, 2=tiao
+      const res = [];
+      for (let s = 0; s < 3; s++) {
+        if (s !== flipSuitIdx) res.push(s * 9 + numIdx);
+      }
+      return res;
     }
-    return res; // [鸡, 枪]
+    if (flipId >= 27 && flipId <= 30) {
+      const hun = getNextTile(flipId);
+      return [27, 28, 29, 30].filter((id) => id !== flipId && id !== hun);
+    }
+    if (flipId >= 31 && flipId <= 33) {
+      const hun = getNextTile(flipId);
+      return [31, 32, 33].filter((id) => id !== hun);
+    }
+    return [];
   }
+  const getJiQiangTiles = getJiTiles;
 
   function createDeck(rulesetId) {
     const cfg = RULESETS[normalizeRulesetId(rulesetId)] || RULESETS.shenyang;
@@ -508,7 +522,7 @@
     }
     if (rid === 'liaoyang') {
       const list = [
-        { key: 'open', label: '开门', ok: opened },
+        { key: 'open', label: opened ? '已开门' : '站着提(自摸)', ok: opened },
         { key: 'three', label: '三色齐', ok: hasThreeSuits },
         { key: 'yj', label: '带幺九', ok: hasYJ }
       ];
@@ -571,8 +585,8 @@
       const isSevenPairs = shape.type === '七小对' || shape.type === '龙七对';
       const isHandOne = hand.length === 2;
 
-      // 1. 必须开门（吃/碰/明杠），仅七对可闭门胡
-      if (!hasOpenDoor(melds) && !isSevenPairs) return false;
+      // 1. 必须开门（吃/碰/明杠）；仅七对或自摸(站着提)可不开门
+      if (!hasOpenDoor(melds) && !isSevenPairs && !opts.isSelfDraw) return false;
 
       // 2. 必须三色齐（万筒条都有），飘胡、手把一、七对可例外
       const suits = new Set(allTiles.filter((id) => id !== wildId).map((id) => getSuit(id)));
@@ -605,7 +619,7 @@
    */
   function analyzeWin(hand, melds, wildId, isSelfDraw, rulesetId = 'shenyang', tingCount = 2, dingqueSuit = null, extra = {}) {
     const rid = normalizeRulesetId(rulesetId);
-    const res = canHu(hand, wildId, dingqueSuit, { rulesetId: rid, melds, discardedHun: extra.discardedHun });
+    const res = canHu(hand, wildId, dingqueSuit, { rulesetId: rid, melds, discardedHun: extra.discardedHun, isSelfDraw });
     if (!res) return null;
 
     // ==================== 贾家湾玩法专属番型 + 独立杠分 ====================
@@ -681,8 +695,13 @@
       }
 
       if (!hasOpenDoor(melds)) {
-        tags.push('闭门 +1番');
-        fan += 1;
+        if (isSelfDraw) {
+          tags.push('站着提 +1番');
+          fan += 1;
+        } else {
+          tags.push('闭门 +1番');
+          fan += 1;
+        }
       }
 
       if (extra.isKongWin) {
@@ -718,13 +737,13 @@
         fan += erBaCount;
       }
 
-      // 鸡枪：手中或亮出的鸡枪牌（1番/个）
-      const jiQiang = extra.jiQiangTiles || [];
-      if (jiQiang.length > 0) {
-        const jqCount = allTiles.filter((id) => jiQiang.includes(id)).length;
-        if (jqCount > 0) {
-          tags.push(`鸡枪×${jqCount} +${jqCount}番`);
-          fan += jqCount;
+      // 鸡牌：手中或亮出的鸡牌（1番/个，无“枪”概念）
+      const jiTiles = extra.jiTiles || extra.jiQiangTiles || [];
+      if (jiTiles.length > 0) {
+        const jiCount = allTiles.filter((id) => jiTiles.includes(id)).length;
+        if (jiCount > 0) {
+          tags.push(`鸡牌×${jiCount} +${jiCount}番`);
+          fan += jiCount;
         }
       }
 
@@ -893,14 +912,17 @@
 
     const cfg = RULESETS[rid] || RULESETS.shenyang;
     const maxId = cfg.hasHonors ? 34 : 27;
+    const lyStandingSelfDraw = rid === 'liaoyang' && !hasOpenDoor(melds);
     const rawWins = [];
     for (let t = 0; t < maxId; t++) {
       if (dingqueSuit && getSuit(t) === dingqueSuit) continue;
-      if (canHu([...hand13, t], wildId, dingqueSuit, { rulesetId: rid, melds, discardedHun: extra.discardedHun })) rawWins.push(t);
+      if (canHu([...hand13, t], wildId, dingqueSuit, { rulesetId: rid, melds, discardedHun: extra.discardedHun, isSelfDraw: lyStandingSelfDraw })) {
+        rawWins.push(t);
+      }
     }
 
     return rawWins.map((t) => {
-      const info = analyzeWin([...hand13, t], melds, wildId, false, rid, rawWins.length, dingqueSuit, extra);
+      const info = analyzeWin([...hand13, t], melds, wildId, lyStandingSelfDraw, rid, rawWins.length, dingqueSuit, extra);
       return {
         tileId: t,
         fan: info ? info.fan : 1,
@@ -997,6 +1019,7 @@
     isErBaTile,
     normalizeRulesetId,
     getNextTile,
+    getJiTiles,
     getJiQiangTiles,
     createDeck,
     sortHand,

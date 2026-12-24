@@ -94,13 +94,35 @@
         setShareProvider(fn) {
           if (typeof fn === 'function') sharePayloadGetter = fn;
         },
-        shareInvite({ title, query }) {
+        shareInvite({ title, query }, onFail) {
           try {
             if (typeof wx.shareAppMessage === 'function') {
-              wx.shareAppMessage({ title, query });
+              const opts = {
+                title,
+                query,
+                fail: (err) => {
+                  if (onFail) onFail((err && err.errMsg) || '当前环境暂不支持主动拉起转发');
+                }
+              };
+              try {
+                if (typeof canvas.toTempFilePathSync === 'function') {
+                  const img = canvas.toTempFilePathSync({
+                    x: 0,
+                    y: 0,
+                    width: canvas.width,
+                    height: canvas.height,
+                    destWidth: 500,
+                    destHeight: 400
+                  });
+                  if (img) opts.imageUrl = img;
+                }
+              } catch (_) {}
+              wx.shareAppMessage(opts);
               return true;
             }
-          } catch (_) {}
+          } catch (e) {
+            if (onFail) onFail(String(e));
+          }
           return false;
         },
         getLaunchQuery() {

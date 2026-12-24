@@ -2,22 +2,272 @@
  * 清脆麻将敲击与好运彩蛋音效（兼容微信小游戏 wx.createWebAudioContext 与浏览器 WebAudio）
  */
 (function (root) {
+  const CN_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  const TILE_VOICE_LABELS = [];
+  for (let i = 0; i < 9; i++) TILE_VOICE_LABELS.push(`${CN_NUMS[i]}万`);
+  for (let i = 0; i < 9; i++) TILE_VOICE_LABELS.push(`${CN_NUMS[i]}筒`);
+  for (let i = 0; i < 9; i++) TILE_VOICE_LABELS.push(`${CN_NUMS[i]}条`);
+  TILE_VOICE_LABELS.push('东风', '南风', '西风', '北风', '红中', '发财', '白板');
+
+  const ACTION_VOICE_LABELS = {
+    chi: '吃',
+    pong: '碰',
+    kong: '杠',
+    hu: '胡了',
+    zimo: '自摸'
+  };
+
+  const BGM_TRACKS = [
+    { id: 'guzheng', name: '🎋 竹林古筝' },
+    { id: 'teahouse', name: '🍵 茶馆爵士' },
+    { id: 'festive', name: '🏮 喜庆迎春' },
+    { id: 'off', name: '🔇 关闭音乐' }
+  ];
+
+  // 程序化背景音乐乐谱（柔和低音量，免外部大音频文件，双端即开即响）
+  const BGM_PATTERNS = {
+    guzheng: {
+      stepMs: 290,
+      type: 'triangle',
+      melody: [523.25, 0, 587.33, 659.25, 783.99, 0, 659.25, 587.33, 523.25, 0, 392.0, 440.0, 523.25, 0, 440.0, 0, 659.25, 0, 783.99, 880.0, 783.99, 659.25, 587.33, 0, 523.25, 0, 659.25, 587.33, 392.0, 0, 440.0, 0],
+      bass: [130.81, 146.83, 130.81, 110.0, 164.81, 196.0, 146.83, 130.81]
+    },
+    teahouse: {
+      stepMs: 360,
+      type: 'sine',
+      melody: [329.63, 0, 392.0, 493.88, 0, 440.0, 392.0, 0, 349.23, 0, 440.0, 523.25, 0, 493.88, 392.0, 0],
+      bass: [130.81, 110.0, 146.83, 196.0],
+      chords: [
+        [261.63, 329.63, 392.0, 493.88],
+        [220.0, 261.63, 329.63, 392.0],
+        [293.66, 349.23, 440.0, 523.25],
+        [196.0, 246.94, 293.66, 349.23]
+      ]
+    },
+    festive: {
+      stepMs: 230,
+      type: 'triangle',
+      melody: [392.0, 440.0, 523.25, 0, 587.33, 659.25, 783.99, 0, 659.25, 587.33, 523.25, 587.33, 523.25, 0, 392.0, 0, 523.25, 587.33, 659.25, 783.99, 880.0, 783.99, 659.25, 0, 587.33, 523.25, 440.0, 523.25, 392.0, 0, 0, 0],
+      bass: [196.0, 130.81, 146.83, 196.0, 130.81, 164.81, 146.83, 196.0]
+    }
+  };
+
   class MahjongAudio {
     constructor() {
+      this.BGM_TRACKS = BGM_TRACKS;
       this.muted = false;
       this.ctx = null;
       this._noiseBuffer = null;
       this._wxAudioConfigured = false;
+      this._wxVoiceCtx = null;
+      this._htmlVoice = null;
+      this.bgmTrack = 'guzheng';
+      this._bgmTimer = null;
+      this._bgmStep = 0;
+      this._bgmUnlocked = false;
+      this._bgmHidden = false;
+      this._hookLifecycle();
+    }
+
+    _hookLifecycle() {
+      try {
+        if (typeof wx !== 'undefined') {
+          if (typeof wx.onHide === 'function') {
+            wx.onHide(() => {
+              this._bgmHidden = true;
+              this._stopBgmTimer();
+            });
+          }
+          if (typeof wx.onShow === 'function') {
+            wx.onShow(() => {
+              this._bgmHidden = false;
+              if (this._bgmUnlocked && !this.muted && this.bgmTrack !== 'off') {
+                this._startBgmTimer();
+              }
+            });
+          }
+        } else if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', () => {
+            this._bgmHidden = Boolean(document.hidden);
+            if (this._bgmHidden) this._stopBgmTimer();
+            else if (this._bgmUnlocked && !this.muted && this.bgmTrack !== 'off') this._startBgmTimer();
+          });
+        }
+      } catch (_) {}
+    }
+
+    _stopBgmTimer() {
+      if (this._bgmTimer) {
+        clearInterval(this._bgmTimer);
+        this._bgmTimer = null;
+      }
+    }
+
+    _playBgmStep() {
+      if (this.muted || this._bgmHidden || this.bgmTrack === 'off') return;
+      const pat = BGM_PATTERNS[this.bgmTrack];
+      if (!pat) return;
+      const s = this._bgmStep;
+      const melFreq = pat.melody[s % pat.melody.length];
+      if (melFreq > 0) {
+        this.tone(melFreq, melFreq * 0.996, (pat.stepMs / 1000) * 1.15, pat.type, 0.032, 0);
+      }
+      if (s % 4 === 0) {
+        const barIdx = Math.floor(s / 4);
+        const bassFreq = pat.bass[barIdx % pat.bass.length];
+        if (bassFreq > 0) {
+          this.tone(bassFreq, bassFreq, (pat.stepMs / 1000) * 3.0, 'sine', 0.028, 0);
+        }
+        if (pat.chords) {
+          const ch = pat.chords[barIdx % pat.chords.length];
+          ch.forEach((f) => {
+            this.tone(f, f, (pat.stepMs / 1000) * 2.8, 'sine', 0.015, 0);
+          });
+        }
+      }
+      this._bgmStep = s + 1;
+    }
+
+    _startBgmTimer() {
+      this._stopBgmTimer();
+      if (this.muted || this._bgmHidden || this.bgmTrack === 'off') return;
+      const pat = BGM_PATTERNS[this.bgmTrack];
+      if (!pat || typeof setInterval !== 'function') return;
+      this._playBgmStep();
+      this._bgmTimer = setInterval(() => this._playBgmStep(), pat.stepMs);
+    }
+
+    setBgm(trackId) {
+      const valid = BGM_TRACKS.some((t) => t.id === trackId);
+      const next = valid ? trackId : 'guzheng';
+      this.bgmTrack = next;
+      this._bgmStep = 0;
+      if (next === 'off' || this.muted) {
+        this._stopBgmTimer();
+      } else if (this._bgmUnlocked && !this._bgmHidden) {
+        this._startBgmTimer();
+      }
+      return this.bgmTrack;
+    }
+
+    getBgm() {
+      return this.bgmTrack;
+    }
+
+    getBgmTrackInfo() {
+      return BGM_TRACKS.find((t) => t.id === this.bgmTrack) || BGM_TRACKS[0];
+    }
+
+    cycleBgm() {
+      const idx = BGM_TRACKS.findIndex((t) => t.id === this.bgmTrack);
+      const next = BGM_TRACKS[(idx + 1) % BGM_TRACKS.length];
+      return this.setBgm(next.id);
+    }
+
+    unlockAndStartBgm() {
+      this._bgmUnlocked = true;
+      this.ensure();
+      if (!this.muted && this.bgmTrack !== 'off' && !this._bgmTimer && !this._bgmHidden) {
+        this._startBgmTimer();
+      }
     }
 
     setMuted(flag) {
       this.muted = Boolean(flag);
+      if (this.muted) {
+        this.stopVoice();
+        this._stopBgmTimer();
+      } else if (this._bgmUnlocked && this.bgmTrack !== 'off') {
+        this._startBgmTimer();
+      }
     }
 
     toggleMute() {
       this.muted = !this.muted;
-      if (!this.muted) this.button();
+      if (this.muted) {
+        this.stopVoice();
+        this._stopBgmTimer();
+      } else {
+        this.button();
+        if (this._bgmUnlocked && this.bgmTrack !== 'off') this._startBgmTimer();
+      }
       return this.muted;
+    }
+
+    stopVoice() {
+      try {
+        if (this._wxVoiceCtx && typeof this._wxVoiceCtx.stop === 'function') this._wxVoiceCtx.stop();
+      } catch (_) {}
+      try {
+        if (this._htmlVoice) {
+          this._htmlVoice.pause();
+          this._htmlVoice.currentTime = 0;
+        }
+      } catch (_) {}
+      try {
+        if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+
+    playVoice(key, fallbackText) {
+      if (this.muted || !key) return;
+      const src = `audio/voice/${key}.m4a`;
+
+      if (typeof wx !== 'undefined' && typeof wx.createInnerAudioContext === 'function') {
+        try {
+          if (!this._wxAudioConfigured && typeof wx.setInnerAudioOption === 'function') {
+            this._wxAudioConfigured = true;
+            try { wx.setInnerAudioOption({ obeyMuteSwitch: false }); } catch (_) {}
+          }
+          if (!this._wxVoiceCtx) {
+            this._wxVoiceCtx = wx.createInnerAudioContext();
+            this._wxVoiceCtx.volume = 1.0;
+          }
+          try { this._wxVoiceCtx.stop(); } catch (_) {}
+          this._wxVoiceCtx.src = src;
+          this._wxVoiceCtx.play();
+        } catch (_) {}
+        return;
+      }
+
+      if (typeof Audio !== 'undefined') {
+        try {
+          if (!this._htmlVoice) this._htmlVoice = new Audio();
+          this._htmlVoice.pause();
+          this._htmlVoice.src = src;
+          this._htmlVoice.currentTime = 0;
+          this._htmlVoice.volume = 0.95;
+          const p = this._htmlVoice.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => this._speakFallback(fallbackText));
+          }
+          return;
+        } catch (_) {}
+      }
+      this._speakFallback(fallbackText);
+    }
+
+    _speakFallback(text) {
+      if (this.muted || !text) return;
+      try {
+        if (typeof window !== 'undefined' && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(text);
+          u.lang = 'zh-CN';
+          u.rate = 1.25;
+          window.speechSynthesis.speak(u);
+        }
+      } catch (_) {}
+    }
+
+    announceTile(tileId) {
+      if (tileId < 0 || tileId >= TILE_VOICE_LABELS.length) return;
+      this.playVoice(`t_${tileId}`, TILE_VOICE_LABELS[tileId]);
+    }
+
+    announceAction(action) {
+      if (!ACTION_VOICE_LABELS[action]) return;
+      this.playVoice(`act_${action}`, ACTION_VOICE_LABELS[action]);
     }
 
     ensure() {
@@ -211,6 +461,7 @@
   }
 
   const audio = new MahjongAudio();
+  audio.BGM_TRACKS = BGM_TRACKS;
   if (typeof module !== 'undefined' && module.exports) module.exports = audio;
   else root.MJAudio = audio;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

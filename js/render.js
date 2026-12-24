@@ -517,7 +517,7 @@
       }
     }
 
-    // 右上角外贴边角标（混牌 / 宝牌 / 鸡枪），微移至右上边角不遮挡牌面数字与花纹
+    // 右上角外贴边角标（混牌 / 宝牌 / 鸡牌），微移至右上边角不遮挡牌面数字与花纹
     if (isWild && showWildBadge && wildBadge) {
       const bs = small ? 12 : 15;
       const bx = x + w - bs + 2;
@@ -530,10 +530,10 @@
       const bs = small ? 12 : 15;
       const bx = x + w - bs + 2;
       const by = ty - 3;
-      fillRR(ctx, bx, by, bs, bs, 4, jiQiangBadge === '鸡' ? '#e11d48' : '#7c3aed', '#ffffff', 0.9);
+      fillRR(ctx, bx, by, bs, bs, 4, '#e11d48', '#ffffff', 0.9);
       ctx.fillStyle = '#ffffff';
       ctx.font = `800 ${small ? 8 : 9.5}px sans-serif`;
-      ctx.fillText(jiQiangBadge, bx + bs / 2, by + bs / 2 + 0.5);
+      ctx.fillText('鸡', bx + bs / 2, by + bs / 2 + 0.5);
     }
 
     // 左上角 定缺提示标签
@@ -610,13 +610,62 @@
     ctx.restore();
   }
 
+  /**
+   * 欢乐麻将风格中央方向轮盘（高亮当前出牌方方向 + 剩余牌数）
+   * activeRelDir: 0=下(自己), 1=右(下家), 2=上(对家), 3=左(上家)
+   */
+  function drawCentralCompass(ctx, cx, cy, activeRelDir, wallCount, roundLabel = '') {
+    const bw = 92;
+    const bh = 62;
+    const x = cx - bw / 2;
+    const y = cy - bh / 2;
+
+    ctx.save();
+    fillRR(ctx, x, y, bw, bh, 12, 'rgba(15, 23, 42, 0.88)', 'rgba(255, 255, 255, 0.2)', 1.4);
+
+    // 4方向高亮条
+    const drawEdge = (dir, rx, ry, rw, rh) => {
+      const active = activeRelDir === dir;
+      if (active) {
+        ctx.shadowColor = '#fde047';
+        ctx.shadowBlur = 10;
+      }
+      fillRR(ctx, rx, ry, rw, rh, 3, active ? '#fbbf24' : 'rgba(148, 163, 184, 0.28)');
+      ctx.shadowBlur = 0;
+    };
+    drawEdge(2, cx - 22, y + 3, 44, 5); // 上(对家)
+    drawEdge(0, cx - 22, y + bh - 8, 44, 5); // 下(自己)
+    drawEdge(3, x + 3, cy - 16, 5, 32); // 左(上家)
+    drawEdge(1, x + bw - 8, cy - 16, 5, 32); // 右(下家)
+
+    const arrows = ['▼', '▶', '▲', '◀'];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fde047';
+    ctx.font = '800 13px sans-serif';
+    ctx.fillText(arrows[activeRelDir] || '●', cx, cy - 11);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '800 11.5px sans-serif';
+    ctx.fillText(`余${wallCount}张`, cx, cy + 7);
+
+    if (roundLabel) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 9px sans-serif';
+      ctx.fillText(roundLabel, cx, cy + 21);
+    }
+
+    ctx.restore();
+  }
+
   const exported = {
     TABLE_SKINS,
     fillRR,
     drawTableBg,
     drawTile,
     drawTileBack,
-    drawSeatAvatar
+    drawSeatAvatar,
+    drawCentralCompass
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
