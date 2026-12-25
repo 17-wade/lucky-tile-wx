@@ -567,7 +567,7 @@
     ctx.restore();
   }
 
-  function drawSeatAvatar(ctx, seat, x, y, isTurn) {
+  function drawSeatAvatar(ctx, seat, x, y, isTurn, avatarImg = null) {
     ctx.save();
     if (isTurn) {
       ctx.shadowColor = '#fde047';
@@ -578,12 +578,30 @@
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '17px sans-serif';
-    ctx.fillText(seat.avatar, x - 14, y - 5);
+    if (avatarImg && avatarImg._loaded && avatarImg.width > 0) {
+      const avX = x - 16;
+      const avY = y - 5;
+      const avR = 11;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.drawImage(avatarImg, avX - avR, avY - avR, avR * 2, avR * 2);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.65)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.font = '17px sans-serif';
+      ctx.fillText(seat.avatar, x - 14, y - 5);
+    }
 
     ctx.fillStyle = '#f8fafc';
     ctx.font = '700 10.5px sans-serif';
-    ctx.fillText(seat.name, x + 12, y - 6);
+    const shortSeatName = String(seat.name || '').slice(0, 4);
+    ctx.fillText(shortSeatName, x + 13, y - 6);
 
     ctx.fillStyle = seat.won ? '#4ade80' : '#fcd34d';
     ctx.font = '700 9.5px sans-serif';

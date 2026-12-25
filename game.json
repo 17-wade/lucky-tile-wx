@@ -1,6 +1,7 @@
 {
   "deviceOrientation": "landscape",
   "showStatusBar": false,
+  "openDataContext": "openDataContext",
   "networkTimeout": {
     "request": 5000,
     "connectSocket": 5000,

@@ -38,13 +38,13 @@
     liaoyang: {
       id: 'liaoyang',
       name: '辽阳麻将',
-      tag: '混牌百搭 · 鸡牌加番 · 站着提 · 胡后翻宝',
-      desc: '136张。翻牌下张为混、其余对应2张为鸡；点炮须开门，自摸可不开门(站着提+1番)，胡后翻宝算宝分！',
+      tag: '混牌百搭 · 鸡牌加番 · 站着提 · 输三家',
+      desc: '136张带混。翻牌下张为混、对应2张为鸡；胡牌三家均输分，点炮多1番且输家亮出副露带番叠加！',
       rulesDetail: [
         '• 混牌与鸡牌：翻牌下张为【混】(万能牌，不可打不可吃碰杠，误打不能胡，可顶幺九)。序数牌另两花色同点为【鸡】；风牌/箭牌按循环定混与鸡，每张鸡+1番。',
         '• 胡牌条件：点炮须开门，自摸可【站着提】(+1番)；正常须三色齐 + 带幺九(1/9/东南西北中发白/混均可顶幺九) + 有大叉(碰/刻/杠，东南西北中发白作掌可免叉)；七对、飘胡可缺门缺幺九！',
-        '• 特色番型：自摸/庄家/站着提/闭门/点炮/杠上开花(×2)/海底捞/四归一/二八/鸡牌/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
-        '• 杠牌与结算：暗杠不对他人亮牌，杠后从牌尾补抓1张；余16张黄庄(打混每张+2)，胡后翻宝计【宝分】(中3张满宝)！'
+        '• 特色番型：自摸/庄家/站着提/闭门/杠上开花(×2)/海底捞/四归一/二八/鸡牌/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
+        '• 输三家结算：无论自摸还是点炮，其余各家均需赔付；点炮者额外多1番，且各输家亮出的吃/碰/明杠若带番(亮鸡/亮二八/亮三岔/亮大哥大)均叠加到其输番中！胡后翻宝另计宝分。'
       ],
       hasHonors: true,
       hasWild: true,
@@ -59,12 +59,12 @@
     jiajiawan: {
       id: 'jiajiawan',
       name: '贾家湾玩法',
-      tag: '带混 · 可吃开门 · 清一色/三门全',
-      desc: '136张带混(翻牌下张)。可吃可碰杠；须开门(吃/碰/明杠，七对除外)且清一色或三门全；清一色/碰碰胡翻番！',
+      tag: '带混 · 可吃开门 · 清一色/三门全 · 输三家',
+      desc: '136张带混(翻牌下张)。可吃可碰杠；须开门(七对除外)且清一色或三门全；胡牌三家都输，点炮多1番！',
       rulesDetail: [
         '• 混牌与动作：开局翻1张，下张为【混】百搭(如翻7万则8万为混)；可吃上家、碰、明暗杠与补杠。',
         '• 胡牌门槛：须开门(吃/碰/明杠均可开门，七对除外) + 只能【清一色(可含中发白东南西北)】或【万筒条三门都有】。',
-        '• 翻番规则：清一色翻番(×2)、全是碰牌/碰碰胡翻番(×2)、自摸(+1番)、七对(+1番)均可叠加！',
+        '• 翻番与结算：清一色翻番(×2)、全碰/碰碰胡翻番(×2)、自摸(+1番)、七对(+1番)、杠上开花(×2)；胡牌三家均输分，点炮者额外多1番！',
         '• 独立杠分：明杠/补杠1底分、暗杠2底分(多一倍)；起手凑齐【中发白】算明杠、【东西南北】算暗杠，亮出计分！'
       ],
       hasHonors: true,
@@ -641,6 +641,84 @@
   }
 
   /**
+   * 辽阳麻将：计算单个输家「亮出来的吃/碰/明杠」所带的番数
+   * 暗杠不亮牌不计入；亮出部分可触发：鸡牌(+1/张)、二八碰/杠(+1/个)、三岔(+1)/四岔(+2)、大哥大(中发白≥3张 +1)
+   */
+  function calcLiaoyangExposedMeldFan(melds, jiTiles = []) {
+    const exposed = (melds || []).filter((m) => !m.concealed);
+    if (exposed.length === 0) return { fan: 0, tags: [] };
+
+    let fan = 0;
+    const tags = [];
+    const exposedTiles = getMeldTiles(exposed);
+
+    // 1. 亮出鸡牌（吃/碰/明杠中包含的每张鸡牌均 +1番）
+    if (Array.isArray(jiTiles) && jiTiles.length > 0) {
+      const jiCnt = exposedTiles.filter((id) => jiTiles.includes(id)).length;
+      if (jiCnt > 0) {
+        fan += jiCnt;
+        tags.push(`亮鸡×${jiCnt}+${jiCnt}番`);
+      }
+    }
+
+    // 2. 亮出二八（仅碰牌/明杠的 2 或 8 算二八，吃牌顺子里的 2/8 不算）
+    let erBaCnt = 0;
+    let tripletCnt = 0;
+    exposed.forEach((m) => {
+      const isTriplet = m.type === 'pong' || m.type === 'kong' || (!m.type && (m.count || 3) >= 3);
+      if (isTriplet) {
+        tripletCnt += 1;
+        const tid = m.tile !== undefined ? m.tile : (m.tiles && m.tiles[0]);
+        if (tid !== undefined && isErBaTile(tid)) erBaCnt += 1;
+      }
+    });
+    if (erBaCnt > 0) {
+      fan += erBaCnt;
+      tags.push(`亮二八×${erBaCnt}+${erBaCnt}番`);
+    }
+
+    // 3. 亮出三岔 / 四岔
+    if (tripletCnt >= 4) {
+      fan += 2;
+      tags.push('亮四岔+2番');
+    } else if (tripletCnt === 3) {
+      fan += 1;
+      tags.push('亮三岔+1番');
+    }
+
+    // 4. 亮出大哥大（亮出中发白 ≥ 3张）
+    const dragonCnt = exposedTiles.filter((id) => isDragon(id)).length;
+    if (dragonCnt >= 3) {
+      fan += 1;
+      tags.push('亮大哥大+1番');
+    }
+
+    return { fan, tags };
+  }
+
+  /**
+   * 辽阳麻将按番数换算倍数与底分（支持每家输家独立结算）
+   */
+  function calcLiaoyangFanCoins(fan, isKongWin = false, baoCoins = 0) {
+    const safeFan = Math.max(1, fan);
+    const baseMult = Math.pow(2, Math.min(5, Math.max(0, safeFan - 1 - (isKongWin ? 1 : 0))));
+    const mult = isKongWin ? baseMult * 2 : baseMult;
+    const baseCoins = 5 * mult;
+    return { fan: safeFan, mult, baseCoins, coins: baseCoins + baoCoins };
+  }
+
+  /**
+   * 贾家湾玩法按番数换算倍数与胡牌底分（点炮者比其余两家多1番）
+   */
+  function calcJiajiawanFanCoins(fan, isKongWin = false) {
+    const safeFan = Math.max(1, fan);
+    const baseMult = Math.pow(2, Math.min(5, Math.max(0, safeFan - 1 - (isKongWin ? 1 : 0))));
+    const mult = isKongWin ? baseMult * 2 : baseMult;
+    const baseCoins = 8 * mult;
+    return { fan: safeFan, mult, baseCoins };
+  }
+
+  /**
    * 完整番数与倍数分析（正宗 沈阳 / 辽阳 / 贾家湾 / 四川）
    */
   function analyzeWin(hand, melds, wildId, isSelfDraw, rulesetId = 'shenyang', tingCount = 2, dingqueSuit = null, extra = {}) {
@@ -693,20 +771,19 @@
       if (anKongCnt > 0) tags.push(`暗杠×${anKongCnt} (+${anKongCnt * 16}杠分)`);
       if (tags.length === 0) tags.push('平胡 1番');
 
-      const baseMult = Math.pow(2, Math.min(4, Math.max(0, fan - 1 - (extra.isKongWin ? 1 : 0))));
-      const mult = extra.isKongWin ? baseMult * 2 : baseMult;
-      const baseCoins = 8 * mult;
+      const { mult, baseCoins } = calcJiajiawanFanCoins(fan, Boolean(extra.isKongWin));
       return {
         fan,
         mult,
         tags,
         baseCoins,
         kongCoins,
-        coins: baseCoins + kongCoins
+        coins: baseCoins + kongCoins,
+        isKongWin: Boolean(extra.isKongWin)
       };
     }
 
-    // ==================== 辽阳麻将专属 15 项番型叠加 + 宝分 ====================
+    // ==================== 辽阳麻将专属番型叠加 + 宝分（赢家基础番；点炮+1与输家亮牌番按输家逐家结算） ====================
     if (rid === 'liaoyang') {
       const tags = [];
       let fan = 1; // 底番 1 番
@@ -716,12 +793,10 @@
       if (isSelfDraw) {
         tags.push('自摸 +1番');
         fan += 1;
-      } else {
-        tags.push('点炮 +1番');
-        fan += 1;
       }
 
-      if (extra.isDealerInvolved) {
+      // 若赢家是庄家，对所有输家均生效；闲家赢时仅庄家输家单独加庄家番
+      if (extra.isWinnerDealer !== undefined ? extra.isWinnerDealer : extra.isDealerInvolved) {
         tags.push('庄家 +1番');
         fan += 1;
       }
@@ -812,6 +887,8 @@
         fan += 1;
       }
 
+      if (tags.length === 0) tags.push('平胡 1番');
+
       // 宝牌单独结算（不计入番数封顶；中3张算满宝额外加宝分，平和数值不暴涨）
       let baoHits = 0;
       let baoCoins = 0;
@@ -826,9 +903,7 @@
         }
       }
 
-      const baseMult = Math.pow(2, Math.min(4, Math.max(0, fan - 1 - (extra.isKongWin ? 1 : 0))));
-      const mult = extra.isKongWin ? baseMult * 2 : baseMult;
-      const baseCoins = 5 * mult;
+      const { mult, baseCoins, coins } = calcLiaoyangFanCoins(fan, Boolean(extra.isKongWin), baoCoins);
       return {
         fan,
         mult,
@@ -838,7 +913,8 @@
         baoHits,
         isManBao,
         baoCoins,
-        coins: baseCoins + baoCoins
+        coins,
+        isKongWin: Boolean(extra.isKongWin)
       };
     }
 
@@ -1068,6 +1144,9 @@
     getSpecialKongOptions,
     getRuleStatus,
     canHu,
+    calcLiaoyangExposedMeldFan,
+    calcLiaoyangFanCoins,
+    calcJiajiawanFanCoins,
     analyzeWin,
     getTingDetails,
     pickRecommendedDingque,

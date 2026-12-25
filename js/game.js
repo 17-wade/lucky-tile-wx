@@ -47,6 +47,29 @@
     if (!mj.RULESETS[save.ruleset]) save.ruleset = 'shenyang';
     if (!save.bgm) save.bgm = 'guzheng';
     if (!save.voiceStyle) save.voiceStyle = 'sweet';
+    if (!Array.isArray(save.friends)) save.friends = [];
+    const cloudProfInit = cloud && typeof cloud.getLocalProfile === 'function' ? cloud.getLocalProfile() : null;
+    if (!save.profile || typeof save.profile !== 'object') {
+      const randShort = String(100000 + Math.floor(Math.random() * 900000));
+      save.profile = {
+        id: (cloudProfInit && cloudProfInit.id) || `local_${randShort}`,
+        shortId: (cloudProfInit && cloudProfInit.shortId) || randShort,
+        name: (cloudProfInit && cloudProfInit.name) || `游客${randShort.slice(-4)}`,
+        avatar: (cloudProfInit && cloudProfInit.avatar) || '🦊',
+        avatarUrl: (cloudProfInit && cloudProfInit.avatarUrl) || '',
+        wxLoggedIn: Boolean(cloudProfInit && cloudProfInit.wxLoggedIn),
+        customName: Boolean(cloudProfInit && cloudProfInit.customName)
+      };
+    } else if (cloudProfInit) {
+      if (!save.profile.id) save.profile.id = cloudProfInit.id;
+      if (!save.profile.shortId) save.profile.shortId = cloudProfInit.shortId;
+      if (!save.profile.name) save.profile.name = cloudProfInit.name;
+      if (!save.profile.avatar) save.profile.avatar = cloudProfInit.avatar;
+      if (cloudProfInit.wxLoggedIn && !save.profile.wxLoggedIn) {
+        save.profile.wxLoggedIn = true;
+        if (cloudProfInit.avatarUrl) save.profile.avatarUrl = cloudProfInit.avatarUrl;
+      }
+    }
     audio.setMuted(Boolean(save.muted));
     if (typeof audio.setBgm === 'function') audio.setBgm(save.bgm);
     if (typeof audio.setVoiceStyle === 'function') audio.setVoiceStyle(save.voiceStyle);
@@ -64,6 +87,7 @@
     let mode = 'duo'; // 'duo' | 'quad'
     let nextDealerIdx = -1;
     let showRulesModal = false;
+    let showFriendsModal = false;
     let rulesTab = save.ruleset;
     let match = null;
     let round = null;
@@ -80,8 +104,249 @@
     const floatTexts = [];
     const flyingProps = [];
     const propImpacts = [];
-    let selectedThrowProp = null; // 4人模式下先点道具后选目标
-    let propTargetSeat = -1;      // 4人模式下先点对手头像后选道具
+    let selectedThrowProp = null; // 4人模式下先点道具后选目标（支持连续点击连击）
+    let propTargetSeat = -1;      // 4人模式下先点对手头像后选道具（支持连续点击连击）
+    let propCombo = { toSeat: -1, propId: null, count: 0, timer: 0 };
+    let uiToolsOpen = false;      // 右上角折叠工具菜单
+    let uiRulesOpen = false;      // 左上角折叠门槛/鸡牌详情
+    let uiPropsOpen = false;      // 右下角折叠互动道具栏
+    let uiTingExpandOpen = false; // 展开查看全部可胡牌与番数
+    let friendsTab = 'game';      // 'game' | 'wechat' | 'add'
+    let friendRequests = [];      // 云端收到的好友申请
+    let playerSearchResults = []; // 搜索玩家结果
+    let playerSearchStatus = '';  // 搜索提示
+    let incomingGameInvite = null; // 实时收到的局内好友邀约弹窗
+    let socialPollTimer = 1.5;    // 后台社交心跳与收件箱轮询计时
+    let wxOpenDataInited = false;
+    let wxLoginRect = null;       // 本帧需要叠加微信登录透明按钮的画布区域
+
+    function closeTableDrawers() {
+      uiToolsOpen = false;
+      uiRulesOpen = false;
+      uiPropsOpen = false;
+      uiTingExpandOpen = false;
+    }
+
+    function applyProfilePatch(patch = {}) {
+      if (patch.name !== undefined) {
+        const clean = String(patch.name).trim().slice(0, 10);
+        if (clean) save.profile.name = clean;
+      }
+      if (patch.avatar !== undefined && patch.avatar) save.profile.avatar = patch.avatar;
+      if (patch.avatarUrl !== undefined) save.profile.avatarUrl = patch.avatarUrl || '';
+      if (patch.wxLoggedIn !== undefined) save.profile.wxLoggedIn = Boolean(patch.wxLoggedIn);
+      if (patch.customName !== undefined) save.profile.customName = Boolean(patch.customName);
+      persist();
+
+      if (cloud && typeof cloud.updateLocalProfile === 'function') {
+        cloud.updateLocalProfile(save.profile);
+      }
+      // 同步刷新当前牌桌与房间内自己的昵称头像
+      const myIdx = round ? (round.cloudOnline ? round.mySeatIdx : 0) : 0;
+      if (round && round.seats[myIdx] && !round.hotseat) {
+        round.seats[myIdx].name = save.profile.name;
+        round.seats[myIdx].avatar = save.profile.avatar;
+        round.seats[myIdx].avatarUrl = save.profile.avatarUrl;
+      }
+      if (match && match.players[myIdx] && !match.hotseat) {
+        match.players[myIdx].name = save.profile.name;
+        match.players[myIdx].avatar = save.profile.avatar;
+        match.players[myIdx].avatarUrl = save.profile.avatarUrl;
+      }
+      if (inviteRoom && inviteRoom.seats && inviteRoom.seats[inviteRoom.mySeatIdx]) {
+        inviteRoom.seats[inviteRoom.mySeatIdx].name = save.profile.name;
+        inviteRoom.seats[inviteRoom.mySeatIdx].avatar = save.profile.avatar;
+        inviteRoom.seats[inviteRoom.mySeatIdx].avatarUrl = save.profile.avatarUrl;
+      }
+      if (typeof platform.reportWxCloudScore === 'function') {
+        platform.reportWxCloudScore(save.beans, save.wins);
+      }
+    }
+
+    function handleWxLoginSuccess(wxProf) {
+      if (!wxProf) return;
+      const nextName = save.profile.customName
+        ? save.profile.name
+        : (wxProf.name || save.profile.name);
+      applyProfilePatch({
+        name: nextName,
+        avatarUrl: wxProf.avatarUrl || '',
+        wxLoggedIn: true
+      });
+      audio.join();
+      platform.showToast(`✅ 微信登录成功，欢迎 ${save.profile.name}`);
+      if (round && screen === 'playing') {
+        round.bannerText = `✅ 微信登录成功，欢迎 ${save.profile.name}！`;
+        round.bannerTimer = 2.8;
+      }
+      refreshSocialData();
+    }
+
+    function promptEditNickname() {
+      audio.button();
+      platform.promptText('修改游戏昵称（最多10字）', save.profile.name, (val) => {
+        const clean = String(val || '').trim().slice(0, 10);
+        if (!clean) return;
+        applyProfilePatch({ name: clean, customName: true });
+        audio.tileTap();
+        platform.showToast(`✅ 昵称已修改为：${clean}`);
+        if (round && screen === 'playing') {
+          round.bannerText = `✅ 昵称已更新为：${clean}`;
+          round.bannerTimer = 2.5;
+        }
+      }, '保存');
+    }
+
+    function triggerBrowserOrFallbackWxLogin() {
+      audio.button();
+      if (platform.isWeChat) {
+        platform.showToast('请点击绿色「微信登录」按钮完成微信授权');
+        return;
+      }
+      platform.promptText('模拟微信登录（输入微信昵称）', save.profile.name, (val) => {
+        const clean = String(val || '').trim().slice(0, 10);
+        if (!clean) return;
+        handleWxLoginSuccess({ name: clean, avatarUrl: '', wxLoggedIn: true });
+      }, '微信登录');
+    }
+
+    function refreshSocialData() {
+      if (!cloud || !cloud.isAvailable()) return;
+      cloud.syncMyProfile({
+        status: screen === 'playing' ? 'playing' : 'idle',
+        roomCode: (inviteRoom && inviteRoom.code) || (round && round.roomCode) || '',
+        roomDocId: (inviteRoom && inviteRoom.docId) || '',
+        roomMode: mode || 'quad'
+      });
+      cloud.pollSocialInbox().then((inbox) => {
+        if (!inbox) return;
+        if (Array.isArray(inbox.newFriends) && inbox.newFriends.length > 0) {
+          inbox.newFriends.forEach((nf) => upsertFriend(nf));
+        }
+        friendRequests = Array.isArray(inbox.requests) ? inbox.requests : [];
+        if (inbox.invite && (!incomingGameInvite || incomingGameInvite.id !== inbox.invite.id)) {
+          // 若当前不在同一房间则弹出实时受邀横幅
+          if (!inviteRoom || inviteRoom.code !== inbox.invite.roomCode) {
+            incomingGameInvite = inbox.invite;
+            audio.invite();
+          }
+        }
+      });
+      const localIds = (save.friends || []).map((f) => f.id).filter((id) => id && !String(id).startsWith('manual_'));
+      cloud.fetchFriendsProfiles(localIds).then((profiles) => {
+        if (!Array.isArray(profiles) || profiles.length === 0) return;
+        profiles.forEach((p) => {
+          upsertFriend({
+            id: p.id,
+            shortId: p.shortId,
+            name: p.name,
+            avatar: p.avatar,
+            avatarUrl: p.avatarUrl,
+            onlineState: p.onlineState,
+            roomCode: p.roomCode
+          });
+        });
+      });
+    }
+
+    function initWxOpenDataFriends(force = false) {
+      if (typeof platform.postOpenDataMessage !== 'function') return;
+      if (!wxOpenDataInited) {
+        wxOpenDataInited = true;
+        platform.postOpenDataMessage({ type: 'init', width: 632, height: 214 });
+      }
+      if (typeof platform.reportWxCloudScore === 'function') {
+        platform.reportWxCloudScore(save.beans, save.wins);
+      }
+      platform.postOpenDataMessage({ type: 'render_wx_friends', force: Boolean(force) });
+    }
+
+    // 启动时静默检查微信登录态与上报积分，保留游客免登录试玩体验
+    if (typeof platform.checkWxAuthProfile === 'function') {
+      platform.checkWxAuthProfile((wxProf) => {
+        if (wxProf && wxProf.wxLoggedIn) {
+          applyProfilePatch({
+            name: save.profile.customName ? save.profile.name : (wxProf.name || save.profile.name),
+            avatarUrl: wxProf.avatarUrl || '',
+            wxLoggedIn: true
+          });
+        }
+      });
+    }
+    if (typeof platform.reportWxCloudScore === 'function') {
+      platform.reportWxCloudScore(save.beans, save.wins);
+    }
+
+    function upsertFriend(prof) {
+      if (!prof || !prof.name) return;
+      const myId = save.profile ? save.profile.id : (cloud ? cloud.getLocalProfile().id : 'local');
+      if (prof.id && prof.id === myId) return;
+      const cleanName = String(prof.name).replace(/\(AI\)|\(房主\)|（我）|\(我\)/g, '').trim();
+      if (!cleanName || cleanName === '你' || cleanName === '房主') return;
+      if (!Array.isArray(save.friends)) save.friends = [];
+      const keyId = prof.id || `manual_${cleanName}`;
+      const existing = save.friends.find((f) => f.id === keyId || (prof.shortId && f.shortId === prof.shortId) || f.name === cleanName);
+      if (existing) {
+        if (prof.id && String(existing.id).startsWith('manual_') && !String(prof.id).startsWith('manual_')) {
+          existing.id = prof.id;
+        }
+        existing.name = cleanName;
+        if (prof.shortId) existing.shortId = prof.shortId;
+        if (prof.avatar) existing.avatar = prof.avatar;
+        if (prof.avatarUrl !== undefined) existing.avatarUrl = prof.avatarUrl || existing.avatarUrl || '';
+        if (prof.onlineState) existing.onlineState = prof.onlineState;
+        if (prof.roomCode !== undefined) existing.roomCode = prof.roomCode;
+        existing.games = (existing.games || 0) + (prof.incGame ? 1 : 0);
+        existing.lastSeen = Date.now();
+      } else {
+        save.friends.unshift({
+          id: keyId,
+          shortId: prof.shortId || '',
+          name: cleanName,
+          avatar: prof.avatar || '🐼',
+          avatarUrl: prof.avatarUrl || '',
+          onlineState: prof.onlineState || 'offline',
+          roomCode: prof.roomCode || '',
+          games: prof.incGame ? 1 : 0,
+          lastSeen: Date.now()
+        });
+        if (save.friends.length > 30) save.friends.length = 30;
+      }
+      persist();
+    }
+
+    function drawCircularAvatar(cx, cy, r, emoji, avatarUrl) {
+      const img = avatarUrl && typeof platform.loadAvatarImage === 'function'
+        ? platform.loadAvatarImage(avatarUrl)
+        : null;
+      ctx.save();
+      if (img && img._loaded && img.width > 0) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.drawImage(img, cx - r, cy - r, r * 2, r * 2);
+        ctx.restore();
+        ctx.save();
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.95)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `${Math.round(r * 1.2)}px sans-serif`;
+        ctx.fillText(emoji || '🦊', cx, cy + 1);
+      }
+      ctx.restore();
+    }
 
     function persist() {
       platform.setStorage(SAVE_KEY, save);
@@ -279,20 +544,57 @@
       inviteRoom.cloudReady = true;
       inviteRoom.cloudStatus = '🟢 云联机已连接';
 
-      // 同步房间席位列表（并校准访客自己的权威座位号）
+      // 同步房间席位列表（并校准访客自己的权威座位号；支持局中好友热加入接管AI席位！）
       if (Array.isArray(doc.seats)) {
-        const prevCount = inviteRoom.seats.filter(Boolean).length;
+        const prevSeats = Array.isArray(inviteRoom.seats) ? inviteRoom.seats : [];
+        const prevCount = prevSeats.filter(Boolean).length;
         const nextCount = doc.seats.filter(Boolean).length;
         inviteRoom.seats = doc.seats;
+
+        // 自动收录同桌真人好友至牌友录
+        doc.seats.forEach((s) => {
+          if (s && s.id) upsertFriend({ id: s.id, name: s.name, avatar: s.avatar });
+        });
+
         if (!inviteRoom.isHost && cloud) {
           const myId = cloud.getLocalProfile().id;
           const exactIdx = doc.seats.findIndex((s) => s && s.id === myId);
           if (exactIdx > 0) inviteRoom.mySeatIdx = exactIdx;
         }
-        if (nextCount > prevCount && screen === 'duo_lobby') {
+        if (nextCount > prevCount) {
           audio.join();
-          inviteRoom.toast = `🎉 有新好友加入房间 #${inviteRoom.code}（当前 ${nextCount}/${doc.seats.length} 人）！`;
-          inviteRoom.toastTimer = 3.2;
+          if (screen === 'duo_lobby') {
+            inviteRoom.toast = `🎉 有新好友加入房间 #${inviteRoom.code}（当前 ${nextCount}/${doc.seats.length} 人）！`;
+            inviteRoom.toastTimer = 3.2;
+          } else if (inviteRoom.isHost && round && (screen === 'playing' || screen === 'round_end')) {
+            // 局中热加入：新进房的好友直接接管对应号位的 AI 席位，无需重开！
+            let hotJoined = [];
+            doc.seats.forEach((ns, i) => {
+              if (i > 0 && ns && !prevSeats[i] && round.seats[i]) {
+                round.seats[i].isHuman = true;
+                round.seats[i].playerId = ns.id || '';
+                round.seats[i].name = ns.name || `好友${i}`;
+                round.seats[i].avatar = ns.avatar || round.seats[i].avatar;
+                round.seats[i].avatarUrl = ns.avatarUrl || '';
+                if (match && match.players[i]) {
+                  match.players[i].isHuman = true;
+                  match.players[i].playerId = ns.id || '';
+                  match.players[i].name = round.seats[i].name;
+                  match.players[i].avatar = round.seats[i].avatar;
+                  match.players[i].avatarUrl = round.seats[i].avatarUrl;
+                }
+                upsertFriend({ id: ns.id, name: round.seats[i].name, avatar: round.seats[i].avatar, avatarUrl: round.seats[i].avatarUrl, incGame: true });
+                hotJoined.push(`${round.seats[i].name}(${i + 1}号位)`);
+              }
+            });
+            if (hotJoined.length > 0) {
+              round.cloudOnline = true;
+              if (match) match.cloudOnline = true;
+              round.bannerText = `🎉 好友 ${hotJoined.join('、')} 已加入牌桌接管席位！`;
+              round.bannerTimer = 4.0;
+              pushCloudSnapshot();
+            }
+          }
         }
       }
 
@@ -409,8 +711,14 @@
 
       if (cloud && cloud.isAvailable()) {
         const task = isHost
-          ? cloud.createRoom({ code, mode: targetMode, ruleset: save.ruleset, rounds: save.matchRounds, hostProfile: { name: '房主', avatar: '🦊' } })
-          : cloud.joinRoom(code, { name: localProf.name, avatar: localProf.avatar }, opts.docId || '');
+          ? cloud.createRoom({
+              code,
+              mode: targetMode,
+              ruleset: save.ruleset,
+              rounds: save.matchRounds,
+              hostProfile: { name: save.profile.name, avatar: save.profile.avatar, avatarUrl: save.profile.avatarUrl }
+            })
+          : cloud.joinRoom(code, { name: save.profile.name, avatar: save.profile.avatar, avatarUrl: save.profile.avatarUrl }, opts.docId || '');
 
         task.then((res) => {
           if (!inviteRoom || inviteRoom.code !== code) return;
@@ -444,6 +752,10 @@
             if (!isHost) {
               inviteRoom.toast = `🟢 已连入云房间 #${code}（${res.seatIdx + 1}号位），等待房主开局！`;
               inviteRoom.toastTimer = 3.5;
+              // 若加入的是正在进行中的对局，立刻同步当前牌局状态进入牌桌
+              if (res.room && res.room.status === 'playing' && (res.room.stateJson || res.room.state)) {
+                onCloudRoomDoc(res.room);
+              }
             }
           } else {
             inviteRoom.cloudReady = false;
@@ -461,24 +773,120 @@
       openRoomLobby({ mode: 'duo', ...opts });
     }
 
-    function triggerWeChatInvite() {
-      if (!inviteRoom) openDuoLobby();
+    /**
+     * 局内直接创建/复用当前牌局对应的实时云房间（不退出当前对局，好友进房即可热接管 AI 席位）
+     */
+    function ensureLiveInviteRoomForCurrentMatch() {
+      const targetMode = mode === 'quad' ? 'quad' : 'duo';
+      const seatCount = targetMode === 'quad' ? 4 : 2;
+      if (inviteRoom && inviteRoom.mode === targetMode && (inviteRoom.cloudReady || isCloudGuest())) {
+        return inviteRoom;
+      }
+
+      const code = (round && round.roomCode) || (match && match.roomCode) || generateRoomCode();
+      const seats = new Array(seatCount).fill(null);
+      seats[0] = { id: save.profile.id, name: save.profile.name, avatar: save.profile.avatar, avatarUrl: save.profile.avatarUrl || '', isHost: true };
+      if (round && Array.isArray(round.seats)) {
+        round.roomCode = code;
+        if (match) match.roomCode = code;
+      }
+
+      inviteRoom = {
+        code,
+        docId: '',
+        mode: targetMode,
+        isHost: true,
+        mySeatIdx: 0,
+        seats,
+        cloudReady: false,
+        cloudStatus: cloud && cloud.isAvailable() ? '🟡 正在建立局内联机房间...' : '⚪ 本地模式(支持转发房号)',
+        lastError: '',
+        inviteSent: false,
+        toast: '',
+        toastTimer: 0
+      };
+
+      if (cloud && cloud.isAvailable()) {
+        cloud.closeWatcher();
+        cloud.createRoom({
+          code,
+          mode: targetMode,
+          ruleset: save.ruleset,
+          rounds: match ? match.totalRounds : save.matchRounds,
+          hostProfile: { name: save.profile.name, avatar: save.profile.avatar, avatarUrl: save.profile.avatarUrl || '' }
+        }).then((res) => {
+          if (!inviteRoom || inviteRoom.code !== code) return;
+          if (res && res.ok) {
+            inviteRoom.cloudReady = true;
+            inviteRoom.cloudStatus = '🟢 云房间已就绪（好友可局中直接加入）';
+            inviteRoom.docId = res.docId || '';
+            inviteRoom.seats = (res.room && res.room.seats) || seats;
+            if (round) round.cloudOnline = true;
+            if (match) match.cloudOnline = true;
+            cloud.watchRoom(
+              code,
+              onCloudRoomDoc,
+              () => {
+                if (inviteRoom && inviteRoom.code === code) inviteRoom.cloudStatus = '🟠 云连接重连中...';
+              },
+              () => {
+                if (inviteRoom && inviteRoom.code === code) {
+                  inviteRoom.cloudReady = true;
+                  inviteRoom.cloudStatus = '🟢 云房间已就绪（好友可局中直接加入）';
+                }
+              }
+            );
+            // 立刻广播当前牌局快照，让刚进房的好友能瞬间接管席位
+            if (round && screen === 'playing') pushCloudSnapshot();
+          } else {
+            inviteRoom.cloudReady = false;
+            inviteRoom.cloudStatus = '⚪ 本地模式';
+            inviteRoom.lastError = (res && res.reason) || '';
+          }
+        });
+      }
+      return inviteRoom;
+    }
+
+    function openInGameInvitePanel(tab = 'game') {
+      audio.button();
+      closeTableDrawers();
+      friendsTab = tab || 'game';
+      if (screen === 'playing' || screen === 'round_end') {
+        ensureLiveInviteRoomForCurrentMatch();
+      }
+      refreshSocialData();
+      if (friendsTab === 'wechat') initWxOpenDataFriends(true);
+      showFriendsModal = true;
+    }
+
+    function triggerWeChatInvite(targetFriendName = '') {
+      if (!inviteRoom) {
+        if (screen === 'playing' || screen === 'round_end') ensureLiveInviteRoomForCurrentMatch();
+        else openDuoLobby();
+      }
       const payload = buildRoomSharePayload();
+      if (targetFriendName) {
+        payload.title = `@${targetFriendName} ${payload.title}`;
+      }
       inviteRoom.inviteSent = true;
       audio.invite();
       if (platform.isWeChat) {
-        // 避免在拉起 wx.shareAppMessage 的同一帧调用 wx.showToast 干扰 iOS 转发弹窗
-        inviteRoom.toast = `📨 正在拉起微信转发（房号 #${inviteRoom.code}），若无弹窗请点右上角「···」转发或切体验版！`;
+        inviteRoom.toast = `📨 正在拉起微信转发（房号 #${inviteRoom.code}），好友点击卡片即可直接进桌！`;
         inviteRoom.toastTimer = 4.5;
         const ok = platform.shareInvite(payload, (errMsg) => {
-          setRoomToast(`⚠️ 转发未拉起(${errMsg})，请点右上角「···」转发或上传设为体验版！`);
+          setRoomToast(`⚠️ 转发未拉起(${errMsg})，请点右上角「···」转发或切体验版！`);
         });
         if (!ok) {
           setRoomToast(`⚠️ 当前版本不支持主动拉起转发，请点右上角「···」→ 转发给朋友！`);
         }
       } else {
         platform.shareInvite(payload);
-        setRoomToast(`🔗 已复制房间 #${inviteRoom.code} 邀请链接，发给好友即可进房！`);
+        setRoomToast(`🔗 已复制房间 #${inviteRoom.code} 邀请链接${targetFriendName ? `（发给 ${targetFriendName}）` : ''}！`);
+      }
+      if (round && screen === 'playing') {
+        round.bannerText = `📨 已发起局内邀请（房号 #${inviteRoom.code}），好友进房后将直接接管 AI 席位！`;
+        round.bannerTimer = 3.5;
       }
     }
 
@@ -539,16 +947,16 @@
 
     function getSeatAvatarPos(seatIdx, viewIdx = getCurrentViewSeat()) {
       if (!round) return { x: W / 2, y: H / 2 };
-      if (seatIdx === viewIdx) return { x: 52, y: H - 130 };
-      if (mode === 'duo') return { x: 372, y: 34 };
+      if (seatIdx === viewIdx) return { x: 46, y: H - 124 };
+      if (mode === 'duo') return { x: 348, y: 34 };
       const rel = (seatIdx - viewIdx + 4) % 4;
-      if (rel === 1) return { x: W - 48, y: 126 };
-      if (rel === 2) return { x: 372, y: 34 };
-      if (rel === 3) return { x: 48, y: 126 };
-      return { x: 52, y: H - 130 };
+      if (rel === 1) return { x: W - 44, y: 110 };
+      if (rel === 2) return { x: 348, y: 34 };
+      if (rel === 3) return { x: 44, y: 110 };
+      return { x: 46, y: H - 124 };
     }
 
-    function launchThrowProp(fromSeatIdx, toSeatIdx, propId, triggerAiReply = true) {
+    function launchThrowProp(fromSeatIdx, toSeatIdx, propId, triggerAiReply = true, combo = 1) {
       if (!round || fromSeatIdx === toSeatIdx) return;
       const prop = THROW_PROPS.find((p) => p.id === propId) || THROW_PROPS[0];
       if (typeof audio.throwWhoosh === 'function') audio.throwWhoosh();
@@ -558,23 +966,37 @@
         toSeat: toSeatIdx,
         propId: prop.id,
         t: 0,
-        dur: 0.48,
+        dur: 0.44 + Math.random() * 0.08,
+        arcLift: 92 + Math.random() * 48,
+        scatterX: (Math.random() - 0.5) * 18,
+        scatterY: (Math.random() - 0.5) * 14,
+        combo: Math.max(1, combo),
         trailAcc: 0,
         triggerAiReply: Boolean(triggerAiReply)
       });
     }
 
-    function triggerPropThrow(toSeatIdx, propId) {
+    function triggerPropThrow(toSeatIdx, propId, keepOpen = true) {
       if (!round) return;
       const viewIdx = getCurrentViewSeat();
       if (toSeatIdx < 0 || toSeatIdx === viewIdx || !round.seats[toSeatIdx]) return;
-      selectedThrowProp = null;
-      propTargetSeat = -1;
+      if (!keepOpen) {
+        selectedThrowProp = null;
+        propTargetSeat = -1;
+      }
+      // 连击计数（2.2秒内连续砸同一对手自动触发连击！）
+      if (propCombo.toSeat === toSeatIdx && propCombo.timer > 0) {
+        propCombo.count += 1;
+        propCombo.propId = propId;
+        propCombo.timer = 2.2;
+      } else {
+        propCombo = { toSeat: toSeatIdx, propId, count: 1, timer: 2.2 };
+      }
       if (isCloudGuest()) {
         sendCloudGuestAction('throw_prop', { toSeat: toSeatIdx, propId });
         return;
       }
-      launchThrowProp(viewIdx, toSeatIdx, propId, !round.cloudOnline);
+      launchThrowProp(viewIdx, toSeatIdx, propId, !round.cloudOnline, propCombo.count);
       if (isCloudHost()) {
         pushCloudSnapshot({ kind: 'throw_prop', fromSeat: viewIdx, toSeat: toSeatIdx, propId });
       }
@@ -624,8 +1046,10 @@
           if (cs) {
             players.push({
               idx: i,
-              name: cs.name || (i === 0 ? '房主' : `好友${i}`),
+              playerId: cs.id || '',
+              name: cs.name || (i === 0 ? save.profile.name : `好友${i}`),
               avatar: cs.avatar || '🐼',
+              avatarUrl: cs.avatarUrl || (i === 0 ? save.profile.avatarUrl : ''),
               isHuman: true,
               initialBeans: INITIAL_BEANS,
               beans: INITIAL_BEANS,
@@ -638,8 +1062,10 @@
             aiCursor += 1;
             players.push({
               idx: i,
+              playerId: '',
               name: `${prof.name}(AI)`,
               avatar: prof.avatar,
+              avatarUrl: '',
               isHuman: false,
               initialBeans: INITIAL_BEANS,
               beans: INITIAL_BEANS,
@@ -653,8 +1079,10 @@
         players = [
           {
             idx: 0,
-            name: hotseat ? '玩家A' : '你',
-            avatar: '🦊',
+            playerId: save.profile.id,
+            name: hotseat ? '玩家A' : (save.profile.name || '你'),
+            avatar: save.profile.avatar || '🦊',
+            avatarUrl: hotseat ? '' : (save.profile.avatarUrl || ''),
             isHuman: true,
             initialBeans: p0Beans,
             beans: p0Beans,
@@ -736,6 +1164,9 @@
       }
 
       mode = selectedMode;
+      closeTableDrawers();
+      selectedThrowProp = null;
+      propTargetSeat = -1;
       const cfg = mj.RULESETS[save.ruleset];
       const deck = mj.createDeck(save.ruleset);
       const seatCount = mode === 'duo' ? 2 : 4;
@@ -761,8 +1192,10 @@
 
       const seats = match.players.map((mp, idx) => ({
         idx,
+        playerId: mp.playerId || '',
         name: mp.name,
         avatar: mp.avatar,
+        avatarUrl: mp.avatarUrl || '',
         isHuman: mp.isHuman,
         isDealer: dealerIdx === idx,
         roundStartBeans: mp.beans,
@@ -1138,6 +1571,7 @@
         jiTiles: round.jiQiangTiles,
         jiQiangTiles: round.jiQiangTiles,
         isDealerInvolved,
+        isWinnerDealer: seat.isDealer,
         isKongWin,
         isHaidi,
         postWinBaoTile
@@ -1153,7 +1587,7 @@
       // 坐庄流转：庄家胡连庄，闲家胡下家上庄
       nextDealerIdx = seat.isDealer ? round.dealerIdx : (round.dealerIdx + 1) % round.seats.length;
 
-      // 全玩法真实零和豆数结算（胡牌豆由输家支付，不再凭空暴涨；贾家湾杠分已在开杠时独立实时结算）
+      // 全玩法真实零和积分结算（辽阳、贾家湾均为胡三家/输三家；辽阳额外叠加各输家亮出副露番）
       const cfg = mj.RULESETS[round.ruleset];
       const unitStake = (round.ruleset === 'jiajiawan' && win.baseCoins !== undefined)
         ? win.baseCoins
@@ -1163,21 +1597,69 @@
 
       let netWinCoins = 0;
       let settlementNote = '';
-      if (!isSelfDraw && fromSeatIdx >= 0) {
+      const loserDetails = {};
+
+      if (round.ruleset === 'liaoyang') {
+        if (!isSelfDraw && fromSeatIdx >= 0 && match && match.players[fromSeatIdx]) {
+          match.players[fromSeatIdx].chucks += 1;
+        }
+        activeOthers.forEach((p) => {
+          let pFan = win.fan;
+          const extraTags = [];
+          if (!isSelfDraw && p.idx === fromSeatIdx) {
+            pFan += 1;
+            extraTags.push('点炮+1');
+          }
+          if (!seat.isDealer && p.isDealer) {
+            pFan += 1;
+            extraTags.push('庄+1');
+          }
+          const exposed = mj.calcLiaoyangExposedMeldFan(p.melds, round.jiQiangTiles);
+          if (exposed.fan > 0) {
+            pFan += exposed.fan;
+            extraTags.push(...exposed.tags);
+          }
+          const { coins: pStake } = mj.calcLiaoyangFanCoins(pFan, isKongWin, win.baoCoins || 0);
+          const paid = transferBeans(p, seat, pStake);
+          netWinCoins += paid;
+          loserDetails[p.idx] = { fan: pFan, pay: paid, tags: extraTags };
+        });
+        if (!isSelfDraw && fromSeatIdx >= 0) {
+          const chucker = round.seats[fromSeatIdx];
+          settlementNote = `${chucker.name}点炮(多1番) · 胡${activeOthers.length}家(含亮牌番) 共赢 +${netWinCoins}豆`;
+        } else {
+          settlementNote = `自摸胡${activeOthers.length}家(含各家亮牌番) · 共赢 +${netWinCoins}豆`;
+        }
+      } else if (round.ruleset === 'jiajiawan') {
+        if (!isSelfDraw && fromSeatIdx >= 0 && match && match.players[fromSeatIdx]) {
+          match.players[fromSeatIdx].chucks += 1;
+        }
+        activeOthers.forEach((p) => {
+          const isChucker = !isSelfDraw && p.idx === fromSeatIdx;
+          const pFan = win.fan + (isChucker ? 1 : 0);
+          const extraTags = isChucker ? ['点炮+1'] : [];
+          const { baseCoins: pStake } = mj.calcJiajiawanFanCoins(pFan, isKongWin);
+          const paid = transferBeans(p, seat, pStake);
+          netWinCoins += paid;
+          loserDetails[p.idx] = { fan: pFan, pay: paid, tags: extraTags };
+        });
+        if (!isSelfDraw && fromSeatIdx >= 0) {
+          const chucker = round.seats[fromSeatIdx];
+          settlementNote = `${chucker.name}点炮(多1番) · 其余${activeOthers.length}家均输 共赢 +${netWinCoins}豆`;
+        } else {
+          settlementNote = `自摸 ${activeOthers.length}家各付${unitStake}豆 · 共赢 +${netWinCoins}豆`;
+        }
+      } else if (!isSelfDraw && fromSeatIdx >= 0) {
         const payer = round.seats[fromSeatIdx];
         if (match && match.players[payer.idx]) match.players[payer.idx].chucks += 1;
-        if (round.ruleset === 'liaoyang') {
-          const shouldPay = unitStake * activeOthers.length;
-          netWinCoins = transferBeans(payer, seat, shouldPay);
-          const dropped = payer.beans === 0 ? '（已掉底）' : '';
-          settlementNote = `点炮包${activeOthers.length}家 · ${payer.name}赔付 ${netWinCoins}豆${dropped}`;
-        } else {
-          netWinCoins = transferBeans(payer, seat, unitStake);
-          settlementNote = `${payer.name} 点炮赔付 · 本局胡牌 +${netWinCoins}豆`;
-        }
+        netWinCoins = transferBeans(payer, seat, unitStake);
+        loserDetails[payer.idx] = { fan: win.fan, pay: netWinCoins, tags: ['点炮'] };
+        settlementNote = `${payer.name} 点炮赔付 · 本局胡牌 +${netWinCoins}豆`;
       } else {
         activeOthers.forEach((p) => {
-          netWinCoins += transferBeans(p, seat, unitStake);
+          const paid = transferBeans(p, seat, unitStake);
+          netWinCoins += paid;
+          loserDetails[p.idx] = { fan: win.fan, pay: paid, tags: [] };
         });
         settlementNote = `自摸 ${activeOthers.length}家各付${unitStake}豆 · 共赢 +${netWinCoins}豆`;
       }
@@ -1198,7 +1680,8 @@
         melds: [...melds],
         ...win,
         coins: netWinCoins,
-        settlementNote
+        settlementNote,
+        loserDetails
       });
 
       const activeLeft = round.seats.filter((s) => !s.won).length;
@@ -1475,9 +1958,11 @@
         const toPos = getSeatAvatarPos(fp.toSeat);
         const u = Math.min(1, fp.t / fp.dur);
         const cx = (fromPos.x + toPos.x) * 0.5;
-        const cy = Math.min(fromPos.y, toPos.y) - 108;
-        const px = (1 - u) * (1 - u) * fromPos.x + 2 * (1 - u) * u * cx + u * u * toPos.x;
-        const py = (1 - u) * (1 - u) * fromPos.y + 2 * (1 - u) * u * cy + u * u * toPos.y;
+        const cy = Math.min(fromPos.y, toPos.y) - (fp.arcLift || 108);
+        const targetX = toPos.x + (fp.scatterX || 0);
+        const targetY = toPos.y + (fp.scatterY || 0);
+        const px = (1 - u) * (1 - u) * fromPos.x + 2 * (1 - u) * u * cx + u * u * targetX;
+        const py = (1 - u) * (1 - u) * fromPos.y + 2 * (1 - u) * u * cy + u * u * targetY;
         if (fp.trailAcc >= 0.032) {
           fp.trailAcc = 0;
           particles.push({
@@ -1496,17 +1981,33 @@
           if (typeof audio.propHit === 'function') audio.propHit(fp.propId);
           else audio.emote();
           // 在目标头像处触发击中爆裂/绽放动画（绝不显示在发送者自己这里）
-          prop.colors.forEach((col) => spawnBurst(toPos.x, toPos.y, col, 7));
+          prop.colors.forEach((col) => spawnBurst(targetX, targetY, col, 7));
           propImpacts.push({
             seatIdx: fp.toSeat,
             propId: fp.propId,
+            combo: fp.combo || 1,
+            scatterX: (fp.scatterX || 0) * 0.5,
+            scatterY: (fp.scatterY || 0) * 0.5,
             t: 0,
             dur: 1.45
           });
+          if (propImpacts.length > 12) propImpacts.shift();
           if (fp.triggerAiReply && round && round.seats[fp.toSeat] && !round.seats[fp.toSeat].isHuman) {
-            setBubble(round.seats[fp.toSeat], prop.reply);
+            setBubble(round.seats[fp.toSeat], fp.combo >= 3 ? `别连砸啦! ×${fp.combo} 😵` : prop.reply);
           }
         }
+      }
+
+      if (propCombo.timer > 0) {
+        propCombo.timer = Math.max(0, propCombo.timer - dt);
+        if (propCombo.timer === 0) propCombo.count = 0;
+      }
+
+      // 周期性同步云端在线心跳 + 检查好友申请与实时局内邀请弹窗
+      socialPollTimer -= dt;
+      if (socialPollTimer <= 0) {
+        socialPollTimer = 8.0;
+        refreshSocialData();
       }
 
       for (let i = propImpacts.length - 1; i >= 0; i--) {
@@ -1619,6 +2120,7 @@
     // ==================== 渲染 ====================
     function renderAll() {
       buttons = [];
+      wxLoginRect = null;
       const skin = render.drawTableBg(ctx, W, H, save.skin);
 
       if (screen === 'menu') {
@@ -1633,7 +2135,23 @@
         if (screen === 'match_end') drawMatchEndModal();
       }
 
-      if (showRulesModal) drawRulesModal();
+      if (incomingGameInvite && !showFriendsModal && !showRulesModal) {
+        drawIncomingInviteBanner();
+      }
+
+      if (showRulesModal) {
+        wxLoginRect = null;
+        drawRulesModal();
+      }
+      if (showFriendsModal) {
+        wxLoginRect = null;
+        drawFriendsModal();
+      }
+
+      // 同步微信原生透明授权按钮（仅当「微信登录」按钮当前可见且未登录时显示，离开页面自动销毁绝不挡点击）
+      if (typeof platform.syncWxLoginButton === 'function') {
+        platform.syncWxLoginButton(wxLoginRect, handleWxLoginSuccess);
+      }
 
       for (const p of particles) {
         ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
@@ -1657,9 +2175,11 @@
         const toPos = getSeatAvatarPos(fp.toSeat);
         const u = Math.min(1, fp.t / fp.dur);
         const cx = (fromPos.x + toPos.x) * 0.5;
-        const cy = Math.min(fromPos.y, toPos.y) - 108;
-        const px = (1 - u) * (1 - u) * fromPos.x + 2 * (1 - u) * u * cx + u * u * toPos.x;
-        const py = (1 - u) * (1 - u) * fromPos.y + 2 * (1 - u) * u * cy + u * u * toPos.y;
+        const cy = Math.min(fromPos.y, toPos.y) - (fp.arcLift || 108);
+        const targetX = toPos.x + (fp.scatterX || 0);
+        const targetY = toPos.y + (fp.scatterY || 0);
+        const px = (1 - u) * (1 - u) * fromPos.x + 2 * (1 - u) * u * cx + u * u * targetX;
+        const py = (1 - u) * (1 - u) * fromPos.y + 2 * (1 - u) * u * cy + u * u * targetY;
         const scale = 1.0 + 0.45 * Math.sin(Math.PI * u);
 
         ctx.save();
@@ -1775,36 +2295,158 @@
           }
         }
 
-        // 目标上方飘起短促命中文字
+        // 目标上方飘起短促命中文字（连击时高亮显示 ×N连击!）
         ctx.restore();
         ctx.save();
         ctx.globalAlpha = fade;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.font = '800 12px sans-serif';
+        const hitLabel = imp.combo && imp.combo >= 2 ? `${prop.hitTag} ×${imp.combo}连击!` : prop.hitTag;
+        ctx.font = imp.combo && imp.combo >= 2 ? '900 13.5px sans-serif' : '800 12px sans-serif';
         ctx.fillStyle = '#0f172a';
-        ctx.fillText(prop.hitTag, pos.x + 1, pos.y - 26 - u * 14 + 1);
-        ctx.fillStyle = prop.colors[0];
-        ctx.fillText(prop.hitTag, pos.x, pos.y - 26 - u * 14);
+        ctx.fillText(hitLabel, pos.x + (imp.scatterX || 0) + 1, pos.y - 26 - u * 16 + 1);
+        ctx.fillStyle = imp.combo && imp.combo >= 2 ? '#fde047' : prop.colors[0];
+        ctx.fillText(hitLabel, pos.x + (imp.scatterX || 0), pos.y - 26 - u * 16);
         ctx.restore();
       }
     }
 
+    function drawIncomingInviteBanner() {
+      const inv = incomingGameInvite;
+      if (!inv) return;
+      const bw = 510;
+      const bh = 50;
+      const bx = (W - bw) / 2;
+      const by = 14;
+      render.fillRR(ctx, bx, by, bw, bh, 15, 'rgba(15, 23, 42, 0.96)', '#34d399', 2);
+      buttons.push({ x: bx, y: by, w: bw, h: bh, onTap: () => {} });
+
+      drawCircularAvatar(bx + 26, by + bh / 2, 16, inv.fromAvatar, inv.fromAvatarUrl);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const ruleName = (mj.RULESETS[inv.ruleset] && mj.RULESETS[inv.ruleset].name) || '麻将';
+      ctx.fillStyle = '#fde68a';
+      ctx.font = '800 12.5px sans-serif';
+      ctx.fillText(`📨 好友 ${inv.fromName} 邀你进桌！`, bx + 50, by + 17);
+      ctx.fillStyle = '#bae6fd';
+      ctx.font = '600 11px sans-serif';
+      ctx.fillText(`${inv.mode === 'quad' ? '四人桌' : '1v1'} · ${ruleName} · 房号 #${inv.roomCode}`, bx + 50, by + 35);
+
+      const accX = bx + bw - 140;
+      render.fillRR(ctx, accX, by + 10, 76, 30, 10, '#10b981', '#a7f3d0', 1.2);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '800 12px sans-serif';
+      ctx.fillText('✅ 进桌', accX + 38, by + 25.5);
+      buttons.push({
+        x: accX,
+        y: by + 10,
+        w: 76,
+        h: 30,
+        onTap: () => {
+          audio.join();
+          if (cloud && typeof cloud.markInviteHandled === 'function') cloud.markInviteHandled(inv.id);
+          incomingGameInvite = null;
+          openRoomLobby({
+            mode: inv.mode || 'quad',
+            code: inv.roomCode,
+            docId: inv.roomDocId || '',
+            ruleset: inv.ruleset,
+            rounds: inv.rounds,
+            isHost: false,
+            friendProfile: { name: inv.fromName, avatar: inv.fromAvatar },
+            toast: `🎉 正在加入好友 ${inv.fromName} 的房间 #${inv.roomCode}...`
+          });
+        }
+      });
+
+      const ignX = bx + bw - 56;
+      render.fillRR(ctx, ignX, by + 10, 44, 30, 10, 'rgba(71, 85, 105, 0.9)');
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 11px sans-serif';
+      ctx.fillText('忽略', ignX + 22, by + 25.5);
+      buttons.push({
+        x: ignX,
+        y: by + 10,
+        w: 44,
+        h: 30,
+        onTap: () => {
+          audio.button();
+          if (cloud && typeof cloud.markInviteHandled === 'function') cloud.markInviteHandled(inv.id);
+          incomingGameInvite = null;
+        }
+      });
+    }
+
     function drawMenu(skin) {
-      // 左上角独立标题牌（与豆子统计、规则按钮、中央麻将展示彻底分区，永不重叠）
-      render.fillRR(ctx, 20, 14, 176, 40, 14, 'rgba(15, 23, 42, 0.82)', 'rgba(253, 224, 71, 0.38)', 1.3);
+      // 左上角标题 + 积分紧凑条（x=20..308，彻底避开中央 5 张展示牌 x=318..642）
+      render.fillRR(ctx, 20, 12, 150, 36, 12, 'rgba(15, 23, 42, 0.84)', 'rgba(253, 224, 71, 0.38)', 1.3);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#fde68a';
-      ctx.font = '800 17px sans-serif';
-      ctx.fillText('🀄 饭饭碰碰屋', 108, 34.5);
+      ctx.font = '800 15.5px sans-serif';
+      ctx.fillText('🀄 饭饭碰碰屋', 95, 30.5);
 
-      // 标题正下方：独立战绩与积分信息栏（x=20..268，远离中央 5 张展示牌 x=318..642）
-      render.fillRR(ctx, 20, 62, 248, 34, 12, 'rgba(15, 23, 42, 0.72)', 'rgba(255,255,255,0.16)', 1);
-      ctx.textAlign = 'left';
+      render.fillRR(ctx, 176, 12, 132, 36, 12, 'rgba(15, 23, 42, 0.74)', 'rgba(255,255,255,0.16)', 1);
       ctx.fillStyle = '#fcd34d';
-      ctx.font = '700 12.5px sans-serif';
-      ctx.fillText(`🏅 积分 ${save.beans}   ⭐ ${save.stars}   🏆 ${save.wins}`, 32, 79.5);
+      ctx.font = '700 11px sans-serif';
+      ctx.fillText(`🏅${save.beans}  🏆${save.wins}`, 242, 30.5);
+
+      // 标题正下方：玩家个人名片（支持游客免登录试玩 + ✏️随时改昵称 + 一键微信登录）
+      const profX = 20;
+      const profY = 54;
+      const profW = 288;
+      const profH = 48;
+      render.fillRR(
+        ctx,
+        profX,
+        profY,
+        profW,
+        profH,
+        13,
+        'rgba(15, 23, 42, 0.84)',
+        save.profile.wxLoggedIn ? 'rgba(52, 211, 153, 0.55)' : 'rgba(255, 255, 255, 0.2)',
+        1.2
+      );
+      drawCircularAvatar(profX + 24, profY + profH / 2, 16, save.profile.avatar, save.profile.avatarUrl);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '800 12.5px sans-serif';
+      const dispName = String(save.profile.name || '游客').slice(0, 7);
+      ctx.fillText(dispName, profX + 46, profY + 17);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 10px sans-serif';
+      ctx.fillText(`ID:${save.profile.shortId} · ${save.profile.wxLoggedIn ? '微信已登' : '游客试玩'}`, profX + 46, profY + 34);
+
+      // 改昵称按钮
+      const editBtnX = profX + 164;
+      const editBtnY = profY + 10;
+      render.fillRR(ctx, editBtnX, editBtnY, 48, 28, 8, 'rgba(51, 65, 85, 0.92)', 'rgba(255,255,255,0.2)', 1);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 10.5px sans-serif';
+      ctx.fillText('✏️改名', editBtnX + 24, editBtnY + 14.5);
+      buttons.push({ x: editBtnX, y: editBtnY, w: 48, h: 28, onTap: promptEditNickname });
+
+      // 微信登录按钮（未登录时可点击；微信端自动叠加官方 wx.createUserInfoButton）
+      const wxBtnX = profX + 216;
+      const wxBtnY = profY + 10;
+      const wxBtnW = 66;
+      if (save.profile.wxLoggedIn) {
+        render.fillRR(ctx, wxBtnX, wxBtnY, wxBtnW, 28, 8, 'rgba(16, 185, 129, 0.24)', '#34d399', 1);
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = '700 10.5px sans-serif';
+        ctx.fillText('✅微信', wxBtnX + wxBtnW / 2, wxBtnY + 14.5);
+      } else {
+        render.fillRR(ctx, wxBtnX, wxBtnY, wxBtnW, 28, 8, '#07c160', '#bbf7d0', 1.1);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '800 10.5px sans-serif';
+        ctx.fillText('微信登录', wxBtnX + wxBtnW / 2, wxBtnY + 14.5);
+        wxLoginRect = { x: wxBtnX, y: wxBtnY, w: wxBtnW, h: 28 };
+        buttons.push({ x: wxBtnX, y: wxBtnY, w: wxBtnW, h: 28, onTap: triggerBrowserOrFallbackWxLogin });
+      }
 
       // 右侧功能按钮区（微信端自动下移至胶囊下方安全区，彻底避开胶囊与标题/展示牌）
       const rightBtnY = hasCapsule ? capsuleSafeTopY : 16;
@@ -1840,6 +2482,30 @@
       ctx.font = '700 11.5px sans-serif';
       ctx.fillText(`🎙️${vInfo.shortName || '普通话'}`, voiceBtnX + voiceBtnW / 2, rightBtnY + 17.5);
       buttons.push({ x: voiceBtnX, y: rightBtnY, w: voiceBtnW, h: 34, onTap: cycleVoiceStyle });
+
+      // 游戏内好友 / 微信好友 / 加好友入口（带未读申请红点！）
+      const friendsBtnW = 148;
+      const friendsBtnX = W - 20 - friendsBtnW;
+      const friendsBtnY = rightBtnY + 42;
+      render.fillRR(ctx, friendsBtnX, friendsBtnY, friendsBtnW, 32, 11, 'rgba(16, 185, 129, 0.28)', '#34d399', 1.2);
+      ctx.fillStyle = '#a7f3d0';
+      ctx.font = '700 11.5px sans-serif';
+      ctx.textAlign = 'center';
+      const reqBadge = friendRequests.length > 0 ? ` · ${friendRequests.length}申请` : ` (${save.friends.length})`;
+      ctx.fillText(`👥 好友${reqBadge}`, friendsBtnX + friendsBtnW / 2, friendsBtnY + 16.5);
+      if (friendRequests.length > 0) {
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(friendsBtnX + friendsBtnW - 6, friendsBtnY + 6, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      buttons.push({
+        x: friendsBtnX,
+        y: friendsBtnY,
+        w: friendsBtnW,
+        h: 32,
+        onTap: () => openInGameInvitePanel(friendRequests.length > 0 ? 'add' : 'game')
+      });
 
       // 展示写实 3D 万/一筒大饼/锦羽幺鸡/雕花八条/發 5张招牌麻将
       [0, 9, 18, 25, 32].forEach((tid, idx) => {
@@ -2421,169 +3087,181 @@
       const viewIdx = round.cloudOnline ? round.mySeatIdx : (round.hotseat ? round.viewSeat : 0);
       const me = round.seats[viewIdx];
       const cfg = mj.RULESETS[round.ruleset];
+      const curR = match ? match.currentRound : 1;
+      const totR = match ? match.totalRounds : 1;
+      const shortName = round.ruleset === 'jiajiawan' ? '贾家湾' : cfg.name.slice(0, 2);
 
-      // 左上角：返回大厅按钮（独立放左上角，彻底避开微信右上角胶囊按钮！）
-      render.fillRR(ctx, 12, 10, 62, 34, 11, 'rgba(15, 23, 42, 0.86)', 'rgba(255,255,255,0.32)', 1.2);
+      // 左上角精简顶栏：返回图标 + 紧凑局数/余牌条（折叠冗余信息，腾出超大牌桌空间）
+      render.fillRR(ctx, 10, 8, 34, 30, 10, 'rgba(15, 23, 42, 0.86)', 'rgba(255,255,255,0.28)', 1.2);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#fde68a';
-      ctx.font = '700 12px sans-serif';
-      ctx.fillText('☰ 大厅', 43, 27.5);
+      ctx.font = '700 14px sans-serif';
+      ctx.fillText('🏠', 27, 23.5);
       buttons.push({
-        x: 12,
-        y: 10,
-        w: 62,
-        h: 34,
+        x: 10,
+        y: 8,
+        w: 34,
+        h: 30,
         onTap: () => {
           audio.button();
+          closeTableDrawers();
           if (cloud) cloud.closeWatcher();
           screen = 'menu';
         }
       });
 
-      // 左上状态栏（当前第几局 + 玩法 + 余牌，双行清晰显示）
-      render.fillRR(ctx, 80, 9, 138, 36, 11, 'rgba(15, 23, 42, 0.84)', 'rgba(255,255,255,0.2)', 1);
+      render.fillRR(ctx, 48, 8, 134, 30, 10, 'rgba(15, 23, 42, 0.82)', 'rgba(255,255,255,0.2)', 1);
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const curR = match ? match.currentRound : 1;
-      const totR = match ? match.totalRounds : 1;
-      const shortName = round.ruleset === 'jiajiawan' ? '贾家湾' : cfg.name.slice(0, 2);
       ctx.fillStyle = '#fde047';
       ctx.font = '800 10.5px sans-serif';
-      ctx.fillText(`第 ${curR}/${totR} 局 · ${shortName}`, 149, 19);
+      ctx.fillText(`第${curR}/${totR}局 · ${shortName}`, 115, 17);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 10px sans-serif';
+      ctx.fillText(
+        round.ruleset === 'liaoyang' ? `余${round.wall.length}张 (${round.wallLimit}黄)` : `余${round.wall.length}张`,
+        115,
+        30
+      );
 
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 10.5px sans-serif';
-      if (round.ruleset === 'liaoyang') {
-        ctx.fillText(`余 ${round.wall.length} 张 (${round.wallLimit}黄)`, 149, 34.5);
-      } else {
-        ctx.fillText(`余 ${round.wall.length} 张`, 149, 34.5);
+      // 左上角「门槛 & 鸡牌」可折叠胶囊按钮（默认收起成一行紧凑摘要，点开查看全部详情）
+      const ruleStatus = mj.getRuleStatus(me.hand, me.melds, round.ruleset, { discardedHun: me.discardedHun, wildId: round.wildId });
+      const hasJiInfo = round.ruleset === 'liaoyang' && round.jiQiangTiles && round.jiQiangTiles.length > 0;
+      if (ruleStatus.length > 0 || hasJiInfo) {
+        const okCnt = ruleStatus.filter((s) => s.ok).length;
+        const allOk = ruleStatus.length > 0 && okCnt === ruleStatus.length;
+        let summaryText = '';
+        if (ruleStatus.length > 0 && hasJiInfo) {
+          summaryText = `门槛${okCnt}/${ruleStatus.length} · 鸡:${round.jiQiangTiles.map((t) => mj.getTileName(t)).join('/')} ${uiRulesOpen ? '▴' : '▾'}`;
+        } else if (ruleStatus.length > 0) {
+          summaryText = `胡牌门槛 ${okCnt}/${ruleStatus.length}${allOk ? ' ✓' : ''} ${uiRulesOpen ? '▴' : '▾'}`;
+        } else {
+          summaryText = `鸡:${round.jiQiangTiles.map((t) => mj.getTileName(t)).join('/')} ${uiRulesOpen ? '▴' : '▾'}`;
+        }
+        render.fillRR(
+          ctx,
+          10,
+          42,
+          172,
+          24,
+          9,
+          uiRulesOpen ? 'rgba(56, 189, 248, 0.28)' : allOk ? 'rgba(16, 185, 129, 0.28)' : 'rgba(15, 23, 42, 0.78)',
+          uiRulesOpen ? '#38bdf8' : allOk ? '#34d399' : 'rgba(148, 163, 184, 0.35)',
+          1.1
+        );
+        ctx.textAlign = 'center';
+        ctx.fillStyle = allOk ? '#a7f3d0' : '#f8fafc';
+        ctx.font = '700 10px sans-serif';
+        ctx.fillText(summaryText, 96, 54.5);
+        buttons.push({
+          x: 10,
+          y: 42,
+          w: 172,
+          h: 24,
+          onTap: () => {
+            audio.button();
+            const next = !uiRulesOpen;
+            closeTableDrawers();
+            uiRulesOpen = next;
+          }
+        });
       }
 
-      // 独立醒目赖子（混牌）大牌展示框：大尺寸无角标遮挡，配牌名文字一眼看清
+      // 独立醒目赖子（混牌）大牌展示框：超大无角标遮挡，一眼看清
       if (round.wildId >= 0) {
-        const wxBox = 224;
-        const wyBox = 8;
-        const wwBox = 110;
-        const whBox = 68;
-        render.fillRR(ctx, wxBox, wyBox, wwBox, whBox, 13, 'rgba(15, 23, 42, 0.9)', '#f59e0b', 1.8);
-        render.fillRR(ctx, wxBox + 7, wyBox + 9, 48, 20, 7, '#f59e0b');
+        const wxBox = 188;
+        const wyBox = 6;
+        const wwBox = 114;
+        const whBox = 66;
+        render.fillRR(ctx, wxBox, wyBox, wwBox, whBox, 13, 'rgba(15, 23, 42, 0.92)', '#f59e0b', 1.8);
+        render.fillRR(ctx, wxBox + 7, wyBox + 8, 48, 20, 7, '#f59e0b');
         ctx.textAlign = 'center';
         ctx.fillStyle = '#0f172a';
         ctx.font = '800 11px sans-serif';
-        ctx.fillText('赖子·混', wxBox + 31, wyBox + 19.5);
+        ctx.fillText('赖子·混', wxBox + 31, wyBox + 18.5);
 
         ctx.fillStyle = '#fef08a';
         ctx.font = '800 13.5px sans-serif';
-        ctx.fillText(mj.getTileName(round.wildId), wxBox + 31, wyBox + 49);
+        ctx.fillText(mj.getTileName(round.wildId), wxBox + 31, wyBox + 48);
 
-        render.drawTile(ctx, round.wildId, wxBox + 60, wyBox + 5, 42, 58, {
+        render.drawTile(ctx, round.wildId, wxBox + 62, wyBox + 3, 44, 60, {
           isWild: true,
           showWildBadge: false,
           lipColor: skin.tileLip
         });
       }
 
-      // 沈阳/辽阳/贾家湾胡牌门槛实时状态条 + 辽阳鸡牌提示（位于左上栏正下方，不与赖子框重叠）
-      const ruleStatus = mj.getRuleStatus(me.hand, me.melds, round.ruleset, { discardedHun: me.discardedHun, wildId: round.wildId });
-      if (ruleStatus.length > 0) {
-        let sx = 12;
-        let sy = 50;
-        ruleStatus.forEach((st) => {
-          const text = `${st.label}${st.ok ? '✓' : '·'}`;
-          const pw = st.label.length * 10.5 + 16;
-          if (round.wildId >= 0 && sx + pw > 220) {
-            sx = 12;
-            sy += 24;
-          }
-          const bg = st.ok ? 'rgba(16, 185, 129, 0.28)' : 'rgba(15, 23, 42, 0.72)';
-          const border = st.ok ? '#34d399' : 'rgba(148, 163, 184, 0.35)';
-          render.fillRR(ctx, sx, sy, pw, 21, 8, bg, border, 1);
-          ctx.textAlign = 'center';
-          ctx.fillStyle = st.ok ? '#a7f3d0' : '#94a3b8';
-          ctx.font = '700 10px sans-serif';
-          ctx.fillText(text, sx + pw / 2, sy + 11);
-          sx += pw + 4;
-        });
-        if (round.ruleset === 'liaoyang' && round.jiQiangTiles && round.jiQiangTiles.length > 0) {
-          const jqText = `鸡:${round.jiQiangTiles.map((t) => mj.getTileName(t)).join('/')}`;
-          const jw = 88;
-          if (round.wildId >= 0 && sx + jw > 220) {
-            sx = 12;
-            sy += 24;
-          }
-          render.fillRR(ctx, sx, sy, jw, 21, 8, 'rgba(225, 29, 72, 0.28)', '#fb7185', 1);
-          ctx.textAlign = 'center';
-          ctx.fillStyle = '#fecdd3';
-          ctx.font = '700 10px sans-serif';
-          ctx.fillText(jqText, sx + jw / 2, sy + 11);
-        }
-      }
-
-      // 右侧操作栏（托管 + 播报音色 + 音乐 + 音效 + 规则 + 重开；云联机访客不显示重开防止不同步）
-      const bgmOn = save.bgm !== 'off' && !save.muted;
-      const topBtns = [
-        {
-          label: round.autoPlay ? '🤖托管中' : '🤖托管',
-          w: 62,
-          bg: round.autoPlay ? '#10b981' : 'rgba(15, 23, 42, 0.78)',
-          onTap: () => {
-            if (isCloudGuest()) return;
-            round.autoPlay = !round.autoPlay;
-            round.autoTimer = 0.25;
-            audio.button();
-          }
-        },
-        {
-          label: '🎙️',
-          w: 30,
-          bg: 'rgba(245, 158, 11, 0.55)',
-          onTap: cycleVoiceStyle
-        },
-        {
-          label: '🎵',
-          w: 30,
-          bg: bgmOn ? 'rgba(14, 165, 233, 0.78)' : 'rgba(71, 85, 105, 0.85)',
-          onTap: cycleBgmTrack
-        },
-        {
-          label: save.muted ? '🔇' : '🔊',
-          w: 30,
-          bg: save.muted ? 'rgba(71, 85, 105, 0.85)' : 'rgba(16, 185, 129, 0.78)',
-          onTap: toggleSound
-        },
-        { label: '📖规则', w: 54, bg: 'rgba(15, 23, 42, 0.78)', onTap: () => { audio.button(); showRulesModal = true; rulesTab = round.ruleset; } }
-      ];
-      if (!isCloudGuest()) {
-        topBtns.push({
-          label: '↺重开',
-          w: 54,
-          bg: 'rgba(15, 23, 42, 0.78)',
-          onTap: () => {
-            audio.button();
-            startMatch(mode, {
-              opponent: round.opponentProfile,
-              roomCode: round.roomCode,
-              cloudOnline: round.cloudOnline,
-              cloudSeats: inviteRoom && inviteRoom.cloudReady ? inviteRoom.seats : null,
-              hotseat: round.hotseat,
-              totalRounds: match ? match.totalRounds : save.matchRounds
-            });
-          }
-        });
-      }
-      let rx = W - 14;
+      // 右上角折叠工具栏 + 局内好友邀约按钮（默认收起，解放右上空间让对家牌与牌河大幅放大！）
       const topBtnY = capsuleSafeTopY;
-      for (let i = topBtns.length - 1; i >= 0; i--) {
-        const b = topBtns[i];
-        rx -= b.w;
-        render.fillRR(ctx, rx, topBtnY, b.w, 32, 10, b.bg, 'rgba(255,255,255,0.22)', 1);
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '700 11.5px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(b.label, rx + b.w / 2, topBtnY + 16.5);
-        buttons.push({ x: rx, y: topBtnY, w: b.w, h: 32, onTap: b.onTap });
-        rx -= 6;
+      const menuBtnW = 78;
+      const menuBtnX = W - 12 - menuBtnW;
+      render.fillRR(
+        ctx,
+        menuBtnX,
+        topBtnY,
+        menuBtnW,
+        30,
+        10,
+        uiToolsOpen ? 'rgba(56, 189, 248, 0.88)' : 'rgba(15, 23, 42, 0.84)',
+        uiToolsOpen ? '#bae6fd' : 'rgba(255,255,255,0.26)',
+        1.2
+      );
+      ctx.fillStyle = uiToolsOpen ? '#0f172a' : '#f8fafc';
+      ctx.font = '800 11.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(uiToolsOpen ? '⚙️ 收起 ▴' : '⚙️ 菜单 ▾', menuBtnX + menuBtnW / 2, topBtnY + 15.5);
+      buttons.push({
+        x: menuBtnX,
+        y: topBtnY,
+        w: menuBtnW,
+        h: 30,
+        onTap: () => {
+          audio.button();
+          const next = !uiToolsOpen;
+          closeTableDrawers();
+          uiToolsOpen = next;
+        }
+      });
+
+      // 局内一键好友 / 邀请微信好友按钮（带未读申请红点，随时局内拉好友接管AI席位！）
+      const inviteBtnW = 58;
+      const inviteBtnX = menuBtnX - inviteBtnW - 6;
+      render.fillRR(ctx, inviteBtnX, topBtnY, inviteBtnW, 30, 10, 'rgba(16, 185, 129, 0.28)', '#34d399', 1.2);
+      ctx.fillStyle = '#a7f3d0';
+      ctx.font = '800 11px sans-serif';
+      ctx.fillText('👥好友', inviteBtnX + inviteBtnW / 2, topBtnY + 15.5);
+      if (friendRequests.length > 0) {
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(inviteBtnX + inviteBtnW - 5, topBtnY + 5, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      buttons.push({
+        x: inviteBtnX,
+        y: topBtnY,
+        w: inviteBtnW,
+        h: 30,
+        onTap: () => openInGameInvitePanel(friendRequests.length > 0 ? 'add' : 'game')
+      });
+
+      // 托管开启时显示醒目的一键取消胶囊
+      if (round.autoPlay && !isCloudGuest()) {
+        const autoW = 68;
+        const autoX = inviteBtnX - autoW - 6;
+        render.fillRR(ctx, autoX, topBtnY, autoW, 30, 10, '#10b981', '#a7f3d0', 1.2);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '800 11px sans-serif';
+        ctx.fillText('🤖托管中', autoX + autoW / 2, topBtnY + 15.5);
+        buttons.push({
+          x: autoX,
+          y: topBtnY,
+          w: autoW,
+          h: 30,
+          onTap: () => {
+            round.autoPlay = false;
+            audio.button();
+          }
+        });
       }
 
       // 副露渲染辅助：吃/碰/明杠对方全部可见；暗杠自己显示3背1明，对方显示4张暗背标「暗」
@@ -2625,14 +3303,14 @@
         return cx;
       }
 
-      // 渲染各自牌前的出牌区（欢乐麻将风格：谁家打的牌就在谁家牌前）
+      // 渲染各自牌前的出牌区（欢乐麻将风格：大尺寸牌河，一目了然）
       function drawSeatDiscardZone(seatIdx, originX, originY, cols, rows, tw, th, cellW, cellH, alignRight = false) {
         const seat = round.seats[seatIdx];
         if (!seat) return;
         const maxShow = cols * rows;
         const zoneW = cols * cellW;
         const zoneH = rows * cellH;
-        render.fillRR(ctx, originX - 4, originY - 3, zoneW + 8, zoneH + 6, 9, 'rgba(0, 0, 0, 0.16)', 'rgba(255,255,255,0.07)', 0.9);
+        render.fillRR(ctx, originX - 4, originY - 3, zoneW + 8, zoneH + 6, 10, 'rgba(0, 0, 0, 0.16)', 'rgba(255,255,255,0.08)', 1);
         const list = seat.discards.slice(-maxShow);
         const offsetInSeat = Math.max(0, seat.discards.length - maxShow);
         list.forEach((tid, idx) => {
@@ -2655,7 +3333,7 @@
             ctx.fillStyle = '#fde047';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.font = '900 11px sans-serif';
+            ctx.font = '900 12px sans-serif';
             ctx.fillText('▼', dx + tw / 2, dy - 6);
             ctx.restore();
           }
@@ -2670,7 +3348,7 @@
         activeRelDir = (round.turn - viewIdx + 4) % 4;
       }
 
-      // 座位头像点击区辅助（4人局点击对手头像可直接甩道具，或选中道具后点头像立刻飞出）
+      // 座位头像点击区辅助（点击对手头像直接弹出快捷甩道具条）
       function registerOpponentAvatarTap(seatIdx, ax, ay) {
         buttons.push({
           x: ax - 36,
@@ -2682,108 +3360,107 @@
               triggerPropThrow(seatIdx, selectedThrowProp);
             } else if (mode === 'quad') {
               audio.button();
+              closeTableDrawers();
               propTargetSeat = (propTargetSeat === seatIdx) ? -1 : seatIdx;
             }
           }
         });
       }
 
-      // 座位头像、手牌背面与可见副露（吃/碰/明杠对方可见，暗杠显示暗牌；精调间距彻底避开右上操作栏）
+      function getSeatAvatarImg(seat) {
+        return (seat && seat.avatarUrl && typeof platform.loadAvatarImage === 'function')
+          ? platform.loadAvatarImage(seat.avatarUrl)
+          : null;
+      }
+
+      // 座位头像、放大后的对手手牌与亮出副露 + 大尺寸牌河（支持真实微信头像！）
       if (mode === 'duo') {
         const topIdx = 1 - viewIdx;
         const topSeat = round.seats[topIdx];
-        render.drawSeatAvatar(ctx, topSeat, 372, 34, round.turn === topIdx);
-        registerOpponentAvatarTap(topIdx, 372, 34);
+        render.drawSeatAvatar(ctx, topSeat, 348, 34, round.turn === topIdx, getSeatAvatarImg(topSeat));
+        registerOpponentAvatarTap(topIdx, 348, 34);
         for (let i = 0; i < topSeat.hand.length; i++) {
-          render.drawTileBack(ctx, 412 + i * 16, 14, 15, 24, skin.tileBack);
+          render.drawTileBack(ctx, 390 + i * 21, 14, 20, 30, skin.tileBack);
         }
         if (topSeat.melds.length > 0) {
-          const inlineX = 412 + topSeat.hand.length * 16 + 6;
-          if (inlineX + 68 <= 648) {
-            drawMeldGroup(topSeat.melds, inlineX, 12, 21, 30, { isOwn: false });
-          } else {
-            drawMeldGroup(topSeat.melds, 412, 43, 21, 30, { isOwn: false });
-          }
+          const inlineX = 390 + topSeat.hand.length * 21 + 8;
+          drawMeldGroup(topSeat.melds, inlineX, 10, 28, 38, { isOwn: false });
         }
 
-        // 2人模式：各自牌前出牌区 + 中央方向轮盘
-        render.drawCentralCompass(ctx, W / 2, 234, activeRelDir, round.wall.length, `第${curR}/${totR}局`);
-        drawSeatDiscardZone(topIdx, 282, 102, 12, 2, 31, 42, 33, 44, false);
-        drawSeatDiscardZone(viewIdx, 282, 280, 12, 2, 31, 42, 33, 44, false);
+        // 2人模式：超大 40x52 出牌区 + 中央方向轮盘
+        render.drawCentralCompass(ctx, W / 2, 240, activeRelDir, round.wall.length, `第${curR}/${totR}局`);
+        drawSeatDiscardZone(topIdx, 228, 86, 12, 2, 40, 52, 42, 54, false);
+        drawSeatDiscardZone(viewIdx, 228, 286, 12, 2, 40, 52, 42, 54, false);
       } else {
         const rightIdx = (viewIdx + 1) % 4;
         const topIdx = (viewIdx + 2) % 4;
         const leftIdx = (viewIdx + 3) % 4;
 
         const topSeat = round.seats[topIdx];
-        render.drawSeatAvatar(ctx, topSeat, 372, 34, round.turn === topIdx);
-        registerOpponentAvatarTap(topIdx, 372, 34);
+        render.drawSeatAvatar(ctx, topSeat, 348, 34, round.turn === topIdx, getSeatAvatarImg(topSeat));
+        registerOpponentAvatarTap(topIdx, 348, 34);
         for (let i = 0; i < topSeat.hand.length; i++) {
-          render.drawTileBack(ctx, 412 + i * 16, 14, 15, 24, skin.tileBack);
+          render.drawTileBack(ctx, 390 + i * 21, 14, 20, 30, skin.tileBack);
         }
         if (topSeat.melds.length > 0) {
-          const inlineX = 412 + topSeat.hand.length * 16 + 6;
-          if (inlineX + 68 <= 648) {
-            drawMeldGroup(topSeat.melds, inlineX, 12, 21, 30, { isOwn: false });
-          } else {
-            drawMeldGroup(topSeat.melds, 412, 43, 21, 30, { isOwn: false });
-          }
+          const inlineX = 390 + topSeat.hand.length * 21 + 8;
+          drawMeldGroup(topSeat.melds, inlineX, 10, 28, 38, { isOwn: false });
         }
 
         const leftSeat = round.seats[leftIdx];
-        render.drawSeatAvatar(ctx, leftSeat, 48, 126, round.turn === leftIdx);
-        registerOpponentAvatarTap(leftIdx, 48, 126);
+        render.drawSeatAvatar(ctx, leftSeat, 44, 110, round.turn === leftIdx, getSeatAvatarImg(leftSeat));
+        registerOpponentAvatarTap(leftIdx, 44, 110);
         for (let i = 0; i < leftSeat.hand.length; i++) {
-          render.drawTileBack(ctx, 18, 156 + i * 13, 24, 12, skin.tileBack);
+          render.drawTileBack(ctx, 12, 140 + i * 14, 26, 13, skin.tileBack);
         }
         if (leftSeat.melds.length > 0) {
-          drawMeldGroup(leftSeat.melds, 52, 156, 20, 28, { isOwn: false, vertical: true });
+          drawMeldGroup(leftSeat.melds, 44, 140, 26, 36, { isOwn: false, vertical: true });
         }
 
         const rightSeat = round.seats[rightIdx];
-        render.drawSeatAvatar(ctx, rightSeat, W - 48, 126, round.turn === rightIdx);
-        registerOpponentAvatarTap(rightIdx, W - 48, 126);
+        render.drawSeatAvatar(ctx, rightSeat, W - 44, 110, round.turn === rightIdx, getSeatAvatarImg(rightSeat));
+        registerOpponentAvatarTap(rightIdx, W - 44, 110);
         for (let i = 0; i < rightSeat.hand.length; i++) {
-          render.drawTileBack(ctx, W - 42, 156 + i * 13, 24, 12, skin.tileBack);
+          render.drawTileBack(ctx, W - 38, 140 + i * 14, 26, 13, skin.tileBack);
         }
         if (rightSeat.melds.length > 0) {
-          drawMeldGroup(rightSeat.melds, W - 54, 156, 20, 28, { isOwn: false, vertical: true, alignRight: true });
+          drawMeldGroup(rightSeat.melds, W - 46, 140, 26, 36, { isOwn: false, vertical: true, alignRight: true });
         }
 
-        // 4人模式：欢乐麻将风格各自牌前出牌区 + 中央方向轮盘
-        render.drawCentralCompass(ctx, W / 2, 234, activeRelDir, round.wall.length, `第${curR}/${totR}局`);
-        drawSeatDiscardZone(topIdx, 336, 104, 9, 2, 30, 40, 32, 42, false);
-        drawSeatDiscardZone(viewIdx, 336, 282, 9, 2, 30, 40, 32, 42, false);
-        drawSeatDiscardZone(leftIdx, 160, 194, 8, 2, 29, 39, 31, 41, false);
-        drawSeatDiscardZone(rightIdx, 552, 194, 8, 2, 29, 39, 31, 41, true);
+        // 4人模式：大幅放大出牌区（36x47 / 35x46，零重叠）+ 中央方向轮盘
+        render.drawCentralCompass(ctx, W / 2, 240, activeRelDir, round.wall.length, `第${curR}/${totR}局`);
+        drawSeatDiscardZone(topIdx, 309, 84, 9, 2, 36, 47, 38, 49, false);
+        drawSeatDiscardZone(viewIdx, 309, 296, 9, 2, 36, 47, 38, 49, false);
+        drawSeatDiscardZone(leftIdx, 156, 192, 7, 2, 35, 46, 37, 48, false);
+        drawSeatDiscardZone(rightIdx, 542, 192, 7, 2, 35, 46, 37, 48, true);
       }
 
       if (round.bannerTimer > 0) {
-        render.fillRR(ctx, W / 2 - 235, 76, 490, 24, 12, 'rgba(15, 23, 42, 0.92)', '#fde047', 1.3);
+        render.fillRR(ctx, W / 2 - 230, 56, 460, 24, 12, 'rgba(15, 23, 42, 0.94)', '#fde047', 1.3);
         ctx.fillStyle = '#fde68a';
         ctx.font = '700 11.5px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(round.bannerText, W / 2 + 10, 88.5);
+        ctx.fillText(round.bannerText, W / 2, 68.5);
       }
 
-      // 自己头像上移至手牌左上方，把整个底部横向空间全部留给大尺寸副露与手牌！
-      render.drawSeatAvatar(ctx, me, 52, H - 130, round.turn === viewIdx);
+      // 自己头像位于手牌左上方，把底部全宽留给超大号副露（46x64）与手牌（64x90）！
+      render.drawSeatAvatar(ctx, me, 46, H - 124, round.turn === viewIdx, getSeatAvatarImg(me));
       const totalMeldTiles = me.melds.reduce((acc, m) => acc + ((m.tiles && m.tiles.length) || m.count || 3), 0);
-      const meldTileW = totalMeldTiles > 12 ? 36 : 42;
-      const meldTileH = Math.round(meldTileW * 1.42);
-      const meldX = drawMeldGroup(me.melds, 16, H - meldTileH - 10, meldTileW, meldTileH, { isOwn: true });
+      const meldTileW = totalMeldTiles > 12 ? 38 : 46;
+      const meldTileH = Math.round(meldTileW * 1.4);
+      const meldX = drawMeldGroup(me.melds, 14, H - meldTileH - 8, meldTileW, meldTileH, { isOwn: true });
 
-      // 自己手牌（大幅放大至 62 x 88，占据全宽清晰醒目）
-      const leftBound = me.melds.length > 0 ? meldX + 4 : 16;
-      const availHandW = W - 16 - leftBound;
+      // 自己手牌（大幅放大至 64 x 90，占据全宽清晰醒目）
+      const leftBound = me.melds.length > 0 ? meldX + 4 : 14;
+      const availHandW = W - 14 - leftBound;
       const maxTileW = me.hand.length > 0
         ? Math.floor((availHandW - 14) / me.hand.length) - 2
-        : 62;
-      const tileW = Math.max(46, Math.min(62, maxTileW));
-      const tileH = Math.round(tileW * 1.42);
+        : 64;
+      const tileW = Math.max(48, Math.min(64, maxTileW));
+      const tileH = Math.round(tileW * 1.41);
       const handTotalW = me.hand.length * (tileW + 2) + 12;
       const handStartX = Math.max(leftBound, Math.round(leftBound + (availHandW - handTotalW) / 2));
-      const handY = H - tileH - 8;
+      const handY = H - tileH - 6;
 
       me.hand.forEach((tid, idx) => {
         const tx = handStartX + idx * (tileW + 2);
@@ -2842,7 +3519,7 @@
         }
       });
 
-      // 听牌 + 实时番数预览条（大号 30 x 42 听牌预览）
+      // 听牌 + 实时番数预览条（支持最多7张行内展示；超过7张自动提供「全部N张 ▾」按钮展开完整多行网格！）
       let tingDetails = [];
       let tingLabel = '';
       const tingExtra = { discardedHun: me.discardedHun, jiTiles: round.jiQiangTiles, jiQiangTiles: round.jiQiangTiles };
@@ -2855,31 +3532,121 @@
         tingDetails = mj.getTingDetails(me.hand, me.melds, round.wildId, round.ruleset, me.dingque, tingExtra);
         tingLabel = '已听牌：';
       }
+      if (tingDetails.length === 0) uiTingExpandOpen = false;
 
       if (tingDetails.length > 0) {
-        const showList = tingDetails.slice(0, 5);
-        const barW = 96 + showList.length * 84;
-        const bx = W / 2 - barW / 2;
-        const by = handY - 66;
-        render.fillRR(ctx, bx, by, barW, 56, 14, 'rgba(15, 23, 42, 0.94)', '#38bdf8', 1.6);
+        const maxInline = 7;
+        const hasMoreTing = tingDetails.length > maxInline;
+        const showList = tingDetails.slice(0, maxInline);
+        const itemW = 74;
+        const moreBtnW = hasMoreTing ? 86 : 0;
+        const barW = 86 + showList.length * itemW + moreBtnW + 10;
+        const bx = Math.max(12, W / 2 - barW / 2);
+        const by = handY - 64;
+        render.fillRR(ctx, bx, by, barW, 54, 14, 'rgba(15, 23, 42, 0.94)', '#38bdf8', 1.6);
         ctx.fillStyle = '#bae6fd';
-        ctx.font = '700 12.5px sans-serif';
+        ctx.font = '700 12px sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(tingLabel, bx + 12, by + 28.5);
+        ctx.fillText(tingLabel, bx + 10, by + 27.5);
 
         showList.forEach((td, i) => {
-          const ix = bx + 84 + i * 84;
-          render.drawTile(ctx, td.tileId, ix, by + 3, 36, 50, { small: true, lipColor: skin.tileLip });
+          const ix = bx + 80 + i * itemW;
+          render.drawTile(ctx, td.tileId, ix, by + 4, 33, 46, { small: true, lipColor: skin.tileLip });
           ctx.fillStyle = '#fde047';
-          ctx.font = '800 12px sans-serif';
-          ctx.fillText(`${td.fan}番`, ix + 40, by + 19);
+          ctx.font = '800 11.5px sans-serif';
+          ctx.fillText(`${td.fan}番`, ix + 36, by + 18);
           ctx.fillStyle = '#94a3b8';
-          ctx.font = '600 10.5px sans-serif';
-          ctx.fillText(`×${td.mult}`, ix + 40, by + 37);
+          ctx.font = '600 10px sans-serif';
+          ctx.fillText(`×${td.mult}`, ix + 36, by + 35);
+        });
+
+        if (hasMoreTing) {
+          const mbx = bx + 80 + showList.length * itemW + 4;
+          const mby = by + 10;
+          render.fillRR(
+            ctx,
+            mbx,
+            mby,
+            moreBtnW - 6,
+            34,
+            10,
+            uiTingExpandOpen ? '#38bdf8' : 'rgba(56, 189, 248, 0.25)',
+            '#7dd3fc',
+            1.2
+          );
+          ctx.textAlign = 'center';
+          ctx.fillStyle = uiTingExpandOpen ? '#0f172a' : '#e0f2fe';
+          ctx.font = '800 11px sans-serif';
+          ctx.fillText(uiTingExpandOpen ? '收起 ▴' : `全部${tingDetails.length}张 ▾`, mbx + (moreBtnW - 6) / 2, mby + 17.5);
+          buttons.push({
+            x: mbx,
+            y: mby,
+            w: moreBtnW - 6,
+            h: 34,
+            onTap: () => {
+              audio.button();
+              const next = !uiTingExpandOpen;
+              closeTableDrawers();
+              uiTingExpandOpen = next;
+            }
+          });
+        }
+      }
+
+      // 自动换行多行动作按钮渲染器（确保吃牌多组合/多杠/胡碰吃过全部清晰完整呈现，绝不截断也不溢出屏幕！）
+      function drawWrappedActionButtons(btnList, bottomY) {
+        if (!btnList || btnList.length === 0) return;
+        const maxRowW = W - 76;
+        const gapX = 10;
+        const rowH = 42;
+        const rowGap = 8;
+        const rows = [];
+        let curRow = [];
+        let curW = 0;
+        btnList.forEach((b) => {
+          const addW = curRow.length > 0 ? (gapX + b.w) : b.w;
+          if (curRow.length > 0 && curW + addW > maxRowW) {
+            rows.push(curRow);
+            curRow = [b];
+            curW = b.w;
+          } else {
+            curRow.push(b);
+            curW += addW;
+          }
+        });
+        if (curRow.length > 0) rows.push(curRow);
+
+        const totalRows = rows.length;
+        rows.forEach((rowBtns, rIdx) => {
+          const ry = bottomY - (totalRows - 1 - rIdx) * (rowH + rowGap);
+          const rw = rowBtns.reduce((acc, b) => acc + b.w, 0) + (rowBtns.length - 1) * gapX;
+          let bx = W / 2 - rw / 2;
+          rowBtns.forEach((b) => {
+            render.fillRR(ctx, bx, ry, b.w, rowH, 16, b.col, '#ffffff', 1.7);
+            if (b.previewTiles && b.previewTiles.length === 3) {
+              // 多吃法带3张小麻将牌面直观展示，一眼分清所有吃牌组合
+              ctx.fillStyle = '#ffffff';
+              ctx.font = '800 12px sans-serif';
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'middle';
+              ctx.fillText('🍃吃', bx + 8, ry + rowH / 2);
+              b.previewTiles.forEach((tid, ti) => {
+                render.drawTile(ctx, tid, bx + 42 + ti * 24, ry + 5, 22, 32, { small: true, lipColor: skin.tileLip });
+              });
+            } else {
+              ctx.fillStyle = '#ffffff';
+              ctx.font = '800 13.5px sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(b.label, bx + b.w / 2, ry + rowH / 2 + 0.5);
+            }
+            buttons.push({ x: bx, y: ry, w: b.w, h: rowH, onTap: b.onTap });
+            bx += b.w + gapX;
+          });
         });
       }
 
-      // 动作按钮区（自摸胡 / 旋风杠 / 喜杠 / 暗杠 / 吃碰杠胡过；仅在轮到当前视角玩家时显示）
+      // 动作按钮区（自摸胡 / 旋风杠 / 喜杠 / 补杠 / 暗杠 / 吃碰杠胡过；多选项自动换行完整展示）
       const actionY = tingDetails.length > 0 ? handY - 114 : handY - 54;
       if (round.phase === 'player_discard' && !round.autoPlay && round.activeHumanSeat === viewIdx) {
         const canSelfHu = Boolean(mj.canHu(me.hand, round.wildId, me.dingque, {
@@ -2972,19 +3739,7 @@
           });
         }
 
-        if (actBtns.length > 0) {
-          const totalW = actBtns.reduce((acc, b) => acc + b.w, 0) + (actBtns.length - 1) * 10;
-          let ax = W / 2 - totalW / 2;
-          actBtns.forEach((ab) => {
-            render.fillRR(ctx, ax, actionY, ab.w, 40, 18, ab.col, '#ffffff', 1.8);
-            ctx.fillStyle = '#ffffff';
-            ctx.font = '800 13.5px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(ab.label, ax + ab.w / 2, actionY + 20.5);
-            buttons.push({ x: ax, y: actionY, w: ab.w, h: 40, onTap: ab.onTap });
-            ax += ab.w + 10;
-          });
-        }
+        drawWrappedActionButtons(actBtns, actionY);
       } else if (round.phase === 'claim_prompt' && !round.autoPlay && round.activeHumanSeat === viewIdx) {
         const sendClaim = (type, payload) => {
           if (guestPendingAction) return;
@@ -2997,14 +3752,15 @@
         if (round.claimOptions.canKong) opts.push({ label: '⚡ 明杠', col: '#8b5cf6', w: 88, onTap: () => (isCloudGuest() ? sendClaim('kong') : executeHumanPongOrKong(true)) });
         if (round.claimOptions.canPong) opts.push({ label: '✨ 碰', col: '#10b981', w: 78, onTap: () => (isCloudGuest() ? sendClaim('pong') : executeHumanPongOrKong(false)) });
         if (round.claimOptions.chiOptions && round.claimOptions.chiOptions.length > 0) {
-          round.claimOptions.chiOptions.slice(0, 2).forEach((co) => {
-            const label = round.claimOptions.chiOptions.length === 1
-              ? '🍃 吃'
-              : `🍃 吃${(co.tiles[0] % 9) + 1}${(co.tiles[1] % 9) + 1}${(co.tiles[2] % 9) + 1}`;
+          const allChi = round.claimOptions.chiOptions;
+          allChi.forEach((co) => {
+            const suitChar = co.tiles[0] < 9 ? '万' : co.tiles[0] < 18 ? '筒' : '条';
+            const seqStr = `${(co.tiles[0] % 9) + 1}${(co.tiles[1] % 9) + 1}${(co.tiles[2] % 9) + 1}${suitChar}`;
             opts.push({
-              label,
+              label: allChi.length === 1 ? `🍃 吃(${seqStr})` : `🍃 吃${seqStr}`,
+              previewTiles: allChi.length > 1 ? co.tiles : null,
               col: '#0ea5e9',
-              w: round.claimOptions.chiOptions.length === 1 ? 78 : 96,
+              w: allChi.length === 1 ? 104 : 122,
               onTap: () => (isCloudGuest() ? sendClaim('chi', { chiOpt: co }) : executeHumanChi(co))
             });
           });
@@ -3025,60 +3781,64 @@
             drawForSeat(nxt);
           }
         });
-        const totalW = opts.reduce((acc, o) => acc + o.w, 0) + (opts.length - 1) * 10;
-        let ox = W / 2 - totalW / 2;
-        opts.forEach((o) => {
-          render.fillRR(ctx, ox, actionY, o.w, 40, 16, o.col, '#ffffff', 1.6);
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '800 13.5px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(o.label, ox + o.w / 2, actionY + 20.5);
-          buttons.push({ x: ox, y: actionY, w: o.w, h: 40, onTap: o.onTap });
-          ox += o.w + 10;
-        });
+        drawWrappedActionButtons(opts, actionY);
       }
 
-      // 桌边社交互动甩道具栏（玫瑰 / 鸡蛋 / 番茄 / 比心：带抛物线甩向对手与击中动画，不显示在自己这里！）
-      THROW_PROPS.forEach((em, idx) => {
-        const ex = W - 40;
-        const ey = (mode === 'quad' ? 296 : 224) + idx * 32;
-        const isSel = selectedThrowProp === em.id;
-        render.fillRR(
-          ctx,
-          ex,
-          ey,
-          34,
-          28,
-          10,
-          isSel ? 'rgba(245, 158, 11, 0.92)' : 'rgba(15, 23, 42, 0.78)',
-          isSel ? '#fef08a' : 'rgba(255,255,255,0.22)',
-          isSel ? 1.8 : 1
-        );
-        ctx.font = '14px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(em.icon, ex + 17, ey + 14.5);
+      // 右下角折叠互动道具按钮「🎁」（默认收起成一个圆角小按钮，释放右侧空间；点开后支持连续点击连击！）
+      const propBtnX = W - 44;
+      const propBtnY = H - 146;
+      const selPropObj = selectedThrowProp ? THROW_PROPS.find((p) => p.id === selectedThrowProp) : null;
+      render.fillRR(
+        ctx,
+        propBtnX,
+        propBtnY,
+        36,
+        34,
+        11,
+        (uiPropsOpen || selPropObj) ? 'rgba(245, 158, 11, 0.92)' : 'rgba(15, 23, 42, 0.84)',
+        (uiPropsOpen || selPropObj) ? '#fef08a' : 'rgba(255,255,255,0.26)',
+        1.4
+      );
+      ctx.font = '16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(selPropObj ? selPropObj.icon : '🎁', propBtnX + 18, propBtnY + 17.5);
+      buttons.push({
+        x: propBtnX,
+        y: propBtnY,
+        w: 36,
+        h: 34,
+        onTap: () => {
+          audio.button();
+          if (selectedThrowProp) {
+            selectedThrowProp = null;
+            uiPropsOpen = false;
+            return;
+          }
+          const next = !uiPropsOpen;
+          closeTableDrawers();
+          propTargetSeat = -1;
+          uiPropsOpen = next;
+        }
+      });
+
+      // ==================== 展开态折叠浮层 & 互动道具连击浮层（最顶层绘制，点击空白处一键收起） ====================
+      const hasQuadPropPopup = mode === 'quad' && (Boolean(selectedThrowProp) || (propTargetSeat >= 0 && propTargetSeat !== viewIdx && Boolean(round.seats[propTargetSeat])));
+      if (uiToolsOpen || uiRulesOpen || uiPropsOpen || uiTingExpandOpen || hasQuadPropPopup) {
         buttons.push({
-          x: ex,
-          y: ey,
-          w: 34,
-          h: 28,
+          x: 0,
+          y: 0,
+          w: W,
+          h: H,
           onTap: () => {
-            if (mode === 'duo') {
-              triggerPropThrow(1 - viewIdx, em.id);
-              return;
-            }
-            if (propTargetSeat >= 0 && propTargetSeat !== viewIdx) {
-              triggerPropThrow(propTargetSeat, em.id);
-              return;
-            }
-            audio.button();
-            selectedThrowProp = isSel ? null : em.id;
+            closeTableDrawers();
+            selectedThrowProp = null;
             propTargetSeat = -1;
           }
         });
-      });
+      }
 
-      // 4人模式快捷选择「甩给谁」浮层（点击右侧道具后在左侧弹出目标按钮）
+      // 4人模式快捷选择「甩给谁」浮层（点击目标后保持打开支持无限连击，点✕或空白处收起！）
       if (mode === 'quad' && selectedThrowProp) {
         const prop = THROW_PROPS.find((p) => p.id === selectedThrowProp) || THROW_PROPS[0];
         const targets = [
@@ -3086,60 +3846,398 @@
           { idx: (viewIdx + 1) % 4, tag: '下家' },
           { idx: (viewIdx + 3) % 4, tag: '上家' }
         ];
-        const popW = 148;
-        const popH = 114;
-        const popX = W - 40 - popW - 8;
-        const popY = 294;
-        render.fillRR(ctx, popX, popY, popW, popH, 13, 'rgba(15, 23, 42, 0.94)', '#fde047', 1.5);
-        ctx.textAlign = 'center';
+        const popW = 166;
+        const popH = 122;
+        const popX = propBtnX - popW - 8;
+        const popY = propBtnY - popH + 34;
+        render.fillRR(ctx, popX, popY, popW, popH, 13, 'rgba(15, 23, 42, 0.96)', '#fde047', 1.6);
+        buttons.push({ x: popX, y: popY, w: popW, h: popH, onTap: () => {} });
+
+        ctx.textAlign = 'left';
         ctx.fillStyle = '#fde68a';
-        ctx.font = '700 11px sans-serif';
-        ctx.fillText(`${prop.icon} ${prop.label}甩给谁？`, popX + popW / 2, popY + 16);
+        ctx.font = '700 10.5px sans-serif';
+        ctx.fillText(`${prop.icon} 甩给谁 (可连击)`, popX + 10, popY + 16);
+
+        render.fillRR(ctx, popX + popW - 24, popY + 6, 18, 18, 6, 'rgba(71, 85, 105, 0.9)');
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '800 10px sans-serif';
+        ctx.fillText('✕', popX + popW - 15, popY + 15.5);
+        buttons.push({
+          x: popX + popW - 26,
+          y: popY + 4,
+          w: 22,
+          h: 22,
+          onTap: () => { audio.button(); selectedThrowProp = null; }
+        });
 
         targets.forEach((tg, i) => {
           const ts = round.seats[tg.idx];
           if (!ts) return;
-          const by = popY + 28 + i * 27;
-          render.fillRR(ctx, popX + 8, by, popW - 16, 23, 8, 'rgba(30, 41, 59, 0.92)', 'rgba(255,255,255,0.2)', 1);
+          const by = popY + 30 + i * 28;
+          const isHot = propCombo.timer > 0 && propCombo.toSeat === tg.idx && propCombo.count >= 2;
+          render.fillRR(
+            ctx,
+            popX + 8,
+            by,
+            popW - 16,
+            24,
+            8,
+            isHot ? 'rgba(245, 158, 11, 0.35)' : 'rgba(30, 41, 59, 0.94)',
+            isHot ? '#fde047' : 'rgba(255,255,255,0.2)',
+            1
+          );
           ctx.fillStyle = '#f8fafc';
           ctx.font = '700 11px sans-serif';
-          ctx.fillText(`${ts.avatar} ${ts.name} (${tg.tag})`, popX + popW / 2, by + 12);
+          const comboTag = isHot ? ` ×${propCombo.count}` : '';
+          ctx.fillText(`${ts.avatar} ${ts.name} (${tg.tag})${comboTag}`, popX + popW / 2, by + 12.5);
           buttons.push({
             x: popX + 8,
             y: by,
             w: popW - 16,
-            h: 23,
-            onTap: () => triggerPropThrow(tg.idx, selectedThrowProp)
+            h: 24,
+            onTap: () => triggerPropThrow(tg.idx, selectedThrowProp, true)
           });
         });
       }
 
-      // 4人模式直接点击某位对手头像后，在头像旁弹出「甩玫瑰/鸡蛋/番茄/比心」条
+      // 4人模式直接点击某位对手头像后，在头像旁弹出「连击甩道具条」（若是真人对手还支持一键➕加好友！）
       if (mode === 'quad' && propTargetSeat >= 0 && propTargetSeat !== viewIdx && round.seats[propTargetSeat]) {
         const ts = round.seats[propTargetSeat];
+        const canAddFriend = Boolean(ts.isHuman && ts.playerId && ts.playerId !== save.profile.id && !(save.friends || []).some((f) => f.id === ts.playerId));
         const pos = getSeatAvatarPos(propTargetSeat, viewIdx);
-        const barW = 166;
-        const barH = 54;
+        const barW = canAddFriend ? 214 : 182;
+        const barH = 58;
         const bx = Math.max(12, Math.min(W - barW - 12, pos.x - barW / 2));
         const by = pos.y < 80 ? pos.y + 28 : pos.y - barH - 28;
-        render.fillRR(ctx, bx, by, barW, barH, 12, 'rgba(15, 23, 42, 0.95)', '#f472b6', 1.5);
-        ctx.textAlign = 'center';
+        render.fillRR(ctx, bx, by, barW, barH, 13, 'rgba(15, 23, 42, 0.96)', '#f472b6', 1.6);
+        buttons.push({ x: bx, y: by, w: barW, h: barH, onTap: () => {} });
+
+        ctx.textAlign = 'left';
         ctx.fillStyle = '#fbcfe8';
         ctx.font = '700 10.5px sans-serif';
-        ctx.fillText(`甩给 ${ts.name}：`, bx + barW / 2, by + 13);
+        const comboStr = (propCombo.timer > 0 && propCombo.toSeat === propTargetSeat && propCombo.count >= 2)
+          ? ` 🔥×${propCombo.count}`
+          : ' (连点连击)';
+        ctx.fillText(`甩给${ts.name}${comboStr}`, bx + 10, by + 14);
+
+        if (canAddFriend) {
+          const afX = bx + barW - 76;
+          render.fillRR(ctx, afX, by + 5, 48, 18, 6, '#10b981');
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '800 9.5px sans-serif';
+          ctx.fillText('+加好友', afX + 24, by + 14.5);
+          buttons.push({
+            x: afX,
+            y: by + 4,
+            w: 48,
+            h: 20,
+            onTap: () => {
+              audio.button();
+              if (cloud && cloud.isAvailable()) {
+                cloud.sendFriendRequest(ts.playerId).then((r) => {
+                  platform.showToast(r && r.ok ? `✅ 已向 ${ts.name} 发送好友申请` : '已记录到牌友录');
+                });
+              }
+              upsertFriend({ id: ts.playerId, name: ts.name, avatar: ts.avatar, avatarUrl: ts.avatarUrl });
+              round.bannerText = `✅ 已向同桌好友 ${ts.name} 发送加好友申请！`;
+              round.bannerTimer = 2.6;
+            }
+          });
+        }
+
+        render.fillRR(ctx, bx + barW - 24, by + 5, 18, 18, 6, 'rgba(71, 85, 105, 0.9)');
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '800 10px sans-serif';
+        ctx.fillText('✕', bx + barW - 15, by + 14.5);
+        buttons.push({
+          x: bx + barW - 26,
+          y: by + 3,
+          w: 22,
+          h: 22,
+          onTap: () => { audio.button(); propTargetSeat = -1; }
+        });
 
         THROW_PROPS.forEach((em, idx) => {
-          const ix = bx + 10 + idx * 38;
-          const iy = by + 23;
-          render.fillRR(ctx, ix, iy, 32, 25, 8, 'rgba(30, 41, 59, 0.92)', 'rgba(255,255,255,0.22)', 1);
-          ctx.font = '14px sans-serif';
-          ctx.fillText(em.icon, ix + 16, iy + 13);
+          const ix = bx + 12 + idx * 41;
+          const iy = by + 25;
+          render.fillRR(ctx, ix, iy, 35, 26, 8, 'rgba(30, 41, 59, 0.94)', 'rgba(255,255,255,0.24)', 1);
+          ctx.font = '15px sans-serif';
+          ctx.fillText(em.icon, ix + 17.5, iy + 13.5);
           buttons.push({
             x: ix,
             y: iy,
-            w: 32,
-            h: 25,
-            onTap: () => triggerPropThrow(propTargetSeat, em.id)
+            w: 35,
+            h: 26,
+            onTap: () => triggerPropThrow(propTargetSeat, em.id, true)
+          });
+        });
+      }
+
+      // 0. 展开态：全部可胡牌与番数完整网格浮层（解决多听牌只显示部分的问题！）
+      if (uiTingExpandOpen && tingDetails.length > 0) {
+        const cols = Math.min(8, tingDetails.length);
+        const rows = Math.ceil(tingDetails.length / cols);
+        const cellW = 78;
+        const cellH = 52;
+        const pad = 14;
+        const pw = pad * 2 + cols * cellW;
+        const ph = 40 + rows * cellH + pad;
+        const px = W / 2 - pw / 2;
+        const py = Math.max(66, handY - 72 - ph);
+        render.fillRR(ctx, px, py, pw, ph, 16, 'rgba(15, 23, 42, 0.97)', '#38bdf8', 1.8);
+        buttons.push({ x: px, y: py, w: pw, h: ph, onTap: () => {} });
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#fde68a';
+        ctx.font = '800 13px sans-serif';
+        ctx.fillText(`🎯 ${tingLabel}共可胡 ${tingDetails.length} 种牌`, px + pad, py + 22);
+
+        render.fillRR(ctx, px + pw - 58, py + 10, 44, 22, 7, '#475569');
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 10.5px sans-serif';
+        ctx.fillText('收起', px + pw - 36, py + 21.5);
+        buttons.push({
+          x: px + pw - 58,
+          y: py + 10,
+          w: 44,
+          h: 22,
+          onTap: () => { audio.button(); uiTingExpandOpen = false; }
+        });
+
+        tingDetails.forEach((td, i) => {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          const ix = px + pad + c * cellW;
+          const iy = py + 38 + r * cellH;
+          render.drawTile(ctx, td.tileId, ix + 2, iy + 2, 33, 46, { small: true, lipColor: skin.tileLip });
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#fde047';
+          ctx.font = '800 11.5px sans-serif';
+          ctx.fillText(`${td.fan}番`, ix + 39, iy + 16);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '600 10px sans-serif';
+          ctx.fillText(`×${td.mult}`, ix + 39, iy + 34);
+        });
+      }
+
+      // 1. 展开态：右上角工具抽屉（局内邀友 / 托管 / 播报 / 音乐 / 音效 / 规则 / 重开 / 大厅）
+      if (uiToolsOpen) {
+        const bgmOn = save.bgm !== 'off' && !save.muted;
+        const bgmInfo = typeof audio.getBgmTrackInfo === 'function' ? audio.getBgmTrackInfo() : { name: '音乐' };
+        const voiceInfo = typeof audio.getVoiceStyleInfo === 'function' ? audio.getVoiceStyleInfo() : { name: '普通话' };
+        const drawerItems = [
+          {
+            label: '👥 邀请好友',
+            bg: 'rgba(16, 185, 129, 0.34)',
+            fg: '#a7f3d0',
+            onTap: openInGameInvitePanel
+          },
+          {
+            label: round.autoPlay ? '🤖 取消托管' : '🤖 开启托管',
+            bg: round.autoPlay ? '#10b981' : 'rgba(30, 41, 59, 0.95)',
+            fg: round.autoPlay ? '#0f172a' : '#f8fafc',
+            onTap: () => {
+              if (isCloudGuest()) return;
+              round.autoPlay = !round.autoPlay;
+              round.autoTimer = 0.25;
+              audio.button();
+              uiToolsOpen = false;
+            }
+          },
+          {
+            label: save.muted ? '🔇 声音:关' : '🔊 声音:开',
+            bg: save.muted ? 'rgba(71, 85, 105, 0.92)' : 'rgba(16, 185, 129, 0.28)',
+            fg: '#f8fafc',
+            onTap: () => { toggleSound(); }
+          },
+          {
+            label: `🎵 ${bgmOn ? bgmInfo.name.slice(0, 4) : '音乐关'}`,
+            bg: bgmOn ? 'rgba(14, 165, 233, 0.32)' : 'rgba(71, 85, 105, 0.92)',
+            fg: '#f8fafc',
+            onTap: () => { cycleBgmTrack(); }
+          },
+          {
+            label: `🎙️ ${voiceInfo.name.slice(0, 4)}`,
+            bg: 'rgba(245, 158, 11, 0.28)',
+            fg: '#fde68a',
+            onTap: () => { cycleVoiceStyle(); }
+          },
+          {
+            label: '📖 玩法规则',
+            bg: 'rgba(30, 41, 59, 0.95)',
+            fg: '#bae6fd',
+            onTap: () => {
+              audio.button();
+              uiToolsOpen = false;
+              showRulesModal = true;
+              rulesTab = round.ruleset;
+            }
+          }
+        ];
+        if (!isCloudGuest()) {
+          drawerItems.push({
+            label: '↺ 重新开局',
+            bg: 'rgba(30, 41, 59, 0.95)',
+            fg: '#fca5a5',
+            onTap: () => {
+              audio.button();
+              uiToolsOpen = false;
+              startMatch(mode, {
+                opponent: round.opponentProfile,
+                roomCode: round.roomCode,
+                cloudOnline: round.cloudOnline,
+                cloudSeats: inviteRoom && inviteRoom.cloudReady ? inviteRoom.seats : null,
+                hotseat: round.hotseat,
+                totalRounds: match ? match.totalRounds : save.matchRounds
+              });
+            }
+          });
+        }
+        drawerItems.push({
+          label: '🏠 返回大厅',
+          bg: 'rgba(51, 65, 85, 0.95)',
+          fg: '#fde68a',
+          onTap: () => {
+            audio.button();
+            closeTableDrawers();
+            if (cloud) cloud.closeWatcher();
+            screen = 'menu';
+          }
+        });
+
+        const cols = 2;
+        const rows = Math.ceil(drawerItems.length / cols);
+        const cellW = 92;
+        const cellH = 32;
+        const gap = 8;
+        const pad = 10;
+        const pw = pad * 2 + cols * cellW + (cols - 1) * gap;
+        const ph = pad * 2 + rows * cellH + (rows - 1) * gap;
+        const px = W - 12 - pw;
+        const py = topBtnY + 36;
+        render.fillRR(ctx, px, py, pw, ph, 14, 'rgba(15, 23, 42, 0.96)', '#38bdf8', 1.6);
+
+        drawerItems.forEach((item, i) => {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          const isLastOdd = (i === drawerItems.length - 1) && (drawerItems.length % 2 === 1);
+          const bw = isLastOdd ? (cellW * 2 + gap) : cellW;
+          const bx = px + pad + c * (cellW + gap);
+          const by = py + pad + r * (cellH + gap);
+          render.fillRR(ctx, bx, by, bw, cellH, 9, item.bg, 'rgba(255,255,255,0.18)', 1);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = item.fg;
+          ctx.font = '700 11px sans-serif';
+          ctx.fillText(item.label, bx + bw / 2, by + cellH / 2 + 0.5);
+          buttons.push({ x: bx, y: by, w: bw, h: cellH, onTap: item.onTap });
+        });
+      }
+
+      // 2. 展开态：左上角胡牌门槛 & 辽阳鸡牌详情浮层
+      if (uiRulesOpen) {
+        const pw = 212;
+        const hasJi = round.ruleset === 'liaoyang' && round.jiQiangTiles && round.jiQiangTiles.length > 0;
+        const statusRows = Math.ceil(ruleStatus.length / 2);
+        const ph = 38 + statusRows * 28 + (hasJi ? 56 : 0) + 34;
+        const px = 10;
+        const py = 70;
+        render.fillRR(ctx, px, py, pw, ph, 14, 'rgba(15, 23, 42, 0.96)', '#38bdf8', 1.6);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#fde68a';
+        ctx.font = '800 12px sans-serif';
+        ctx.fillText(`📋 ${cfg.name} · 实时门槛`, px + 12, py + 18);
+
+        let cy = py + 36;
+        ruleStatus.forEach((st, i) => {
+          const c = i % 2;
+          const r = Math.floor(i / 2);
+          const bx = px + 10 + c * 98;
+          const by = cy + r * 28;
+          render.fillRR(
+            ctx,
+            bx,
+            by,
+            92,
+            23,
+            8,
+            st.ok ? 'rgba(16, 185, 129, 0.28)' : 'rgba(30, 41, 59, 0.92)',
+            st.ok ? '#34d399' : 'rgba(148, 163, 184, 0.35)',
+            1
+          );
+          ctx.textAlign = 'center';
+          ctx.fillStyle = st.ok ? '#a7f3d0' : '#cbd5e1';
+          ctx.font = '700 11px sans-serif';
+          ctx.fillText(`${st.label} ${st.ok ? '✓ 已达' : '· 未达'}`, bx + 46, by + 12);
+        });
+        cy += statusRows * 28 + 4;
+
+        if (hasJi) {
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#fecdd3';
+          ctx.font = '700 11px sans-serif';
+          ctx.fillText('🐓 本局鸡牌 (每张+1番)：', px + 12, cy + 10);
+          round.jiQiangTiles.forEach((tid, idx) => {
+            render.drawTile(ctx, tid, px + 14 + idx * 36, cy + 20, 26, 35, { small: true, lipColor: skin.tileLip });
+          });
+          cy += 58;
+        }
+
+        render.fillRR(ctx, px + 10, py + ph - 32, pw - 20, 24, 8, 'rgba(56, 189, 248, 0.22)', '#38bdf8', 1);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#bae6fd';
+        ctx.font = '700 11px sans-serif';
+        ctx.fillText('📖 查看完整算番说明', px + pw / 2, py + ph - 19.5);
+        buttons.push({
+          x: px + 10,
+          y: py + ph - 32,
+          w: pw - 20,
+          h: 24,
+          onTap: () => {
+            audio.button();
+            uiRulesOpen = false;
+            showRulesModal = true;
+            rulesTab = round.ruleset;
+          }
+        });
+      }
+
+      // 3. 展开态：右下角互动甩道具抽屉（2人局连点直接连击不收回；4人局选道具后选目标可连击）
+      if (uiPropsOpen) {
+        const barW = 166;
+        const barH = 44;
+        const bx = propBtnX - barW - 8;
+        const by = propBtnY - 5;
+        render.fillRR(ctx, bx, by, barW, barH, 13, 'rgba(15, 23, 42, 0.96)', '#f472b6', 1.5);
+        buttons.push({ x: bx, y: by, w: barW, h: barH, onTap: () => {} });
+        THROW_PROPS.forEach((em, idx) => {
+          const ix = bx + 9 + idx * 38;
+          const iy = by + 7;
+          render.fillRR(ctx, ix, iy, 33, 30, 9, 'rgba(30, 41, 59, 0.94)', 'rgba(255,255,255,0.22)', 1);
+          ctx.font = '16px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(em.icon, ix + 16.5, iy + 15.5);
+          buttons.push({
+            x: ix,
+            y: iy,
+            w: 33,
+            h: 30,
+            onTap: () => {
+              if (mode === 'duo') {
+                triggerPropThrow(1 - viewIdx, em.id, true);
+                return;
+              }
+              uiPropsOpen = false;
+              audio.button();
+              selectedThrowProp = em.id;
+              propTargetSeat = -1;
+            }
           });
         });
       }
@@ -3227,6 +4325,628 @@
       ctx.fillStyle = '#fcd34d';
       ctx.font = '600 12px sans-serif';
       ctx.fillText('💡 小贴士：点击手牌即可实时预览【听牌 + 番数】；开启右上角【🤖托管】可由 AI 自动代打！', mx + 24, my + mh - 26);
+    }
+
+    /**
+     * 完整游戏内好友中心（3大页签）：
+     * 1. 游戏好友：在线状态 + 实时局内邀约弹窗 + 局中AI席位热接管
+     * 2. 微信同玩好友：官方开放数据域（Open Data Context）直接渲染微信好友头像与战绩
+     * 3. 添加 / 申请：搜6位ID或昵称加好友 + 同桌加好友 + 审批好友申请
+     * 顶部同时展示本人名片：支持游客免登录试玩、一键微信登录、随时修改昵称与复制游戏ID
+     */
+    function drawFriendsModal() {
+      ctx.fillStyle = 'rgba(5, 10, 20, 0.78)';
+      ctx.fillRect(0, 0, W, H);
+
+      const mw = 700;
+      const mh = 456;
+      const mx = (W - mw) / 2;
+      const my = (H - mh) / 2;
+      render.fillRR(ctx, mx, my, mw, mh, 22, 'rgba(15, 23, 42, 0.98)', '#34d399', 2);
+
+      buttons.push({ x: 0, y: 0, w: W, h: H, onTap: () => { audio.button(); showFriendsModal = false; } });
+      buttons.push({ x: mx, y: my, w: mw, h: mh, onTap: () => {} });
+
+      const inMatch = Boolean(round && (screen === 'playing' || screen === 'round_end'));
+
+      // 顶部标题 + 关闭按钮
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fde68a';
+      ctx.font = '800 17px sans-serif';
+      ctx.fillText(inMatch ? '👥 局内好友与邀约' : '👥 好友中心 · 微信联机', mx + 22, my + 26);
+
+      render.fillRR(ctx, mx + mw - 72, my + 12, 52, 26, 9, '#475569');
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('关闭', mx + mw - 46, my + 25.5);
+      buttons.push({
+        x: mx + mw - 72,
+        y: my + 12,
+        w: 52,
+        h: 26,
+        onTap: () => { audio.button(); showFriendsModal = false; }
+      });
+
+      // 我的名片条（头像 + 昵称 + 6位ID + 复制ID + 改昵称 + 微信登录）
+      const profY = my + 46;
+      const profH = 48;
+      render.fillRR(ctx, mx + 20, profY, mw - 40, profH, 12, 'rgba(30, 41, 59, 0.92)', 'rgba(255,255,255,0.16)', 1);
+      drawCircularAvatar(mx + 46, profY + profH / 2, 16, save.profile.avatar, save.profile.avatarUrl);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '800 13px sans-serif';
+      ctx.fillText(save.profile.name, mx + 70, profY + 17);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 10.5px sans-serif';
+      ctx.fillText(
+        `游戏ID: ${save.profile.shortId}   ·   ${save.profile.wxLoggedIn ? '✅ 微信已登录' : '👤 游客模式（可随时绑定微信）'}`,
+        mx + 70,
+        profY + 34
+      );
+
+      // 右侧操作：复制ID / 改昵称 / 微信登录
+      const copyIdX = mx + mw - 278;
+      render.fillRR(ctx, copyIdX, profY + 10, 74, 28, 8, 'rgba(51, 65, 85, 0.95)', 'rgba(255,255,255,0.2)', 1);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 10.5px sans-serif';
+      ctx.fillText('📋复制ID', copyIdX + 37, profY + 24.5);
+      buttons.push({
+        x: copyIdX,
+        y: profY + 10,
+        w: 74,
+        h: 28,
+        onTap: () => {
+          audio.button();
+          platform.copyText(save.profile.shortId, () => {
+            platform.showToast(`📋 已复制我的游戏ID: ${save.profile.shortId}`);
+          });
+        }
+      });
+
+      const nickBtnX = copyIdX + 80;
+      render.fillRR(ctx, nickBtnX, profY + 10, 74, 28, 8, 'rgba(56, 189, 248, 0.24)', '#38bdf8', 1);
+      ctx.fillStyle = '#bae6fd';
+      ctx.font = '700 10.5px sans-serif';
+      ctx.fillText('✏️改昵称', nickBtnX + 37, profY + 24.5);
+      buttons.push({ x: nickBtnX, y: profY + 10, w: 74, h: 28, onTap: promptEditNickname });
+
+      const wxBtnX = nickBtnX + 80;
+      const wxBtnW = 92;
+      if (save.profile.wxLoggedIn) {
+        render.fillRR(ctx, wxBtnX, profY + 10, wxBtnW, 28, 8, 'rgba(16, 185, 129, 0.24)', '#34d399', 1);
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = '700 10.5px sans-serif';
+        ctx.fillText('✅ 微信已登', wxBtnX + wxBtnW / 2, profY + 24.5);
+      } else {
+        render.fillRR(ctx, wxBtnX, profY + 10, wxBtnW, 28, 8, '#07c160', '#bbf7d0', 1.1);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '800 11px sans-serif';
+        ctx.fillText('微信一键登录', wxBtnX + wxBtnW / 2, profY + 24.5);
+        wxLoginRect = { x: wxBtnX, y: profY + 10, w: wxBtnW, h: 28 };
+        buttons.push({ x: wxBtnX, y: profY + 10, w: wxBtnW, h: 28, onTap: triggerBrowserOrFallbackWxLogin });
+      }
+
+      // 3大页签切换栏
+      const tabY = profY + profH + 10;
+      const tabDefs = [
+        { id: 'game', label: `👥 游戏好友 (${save.friends.length})` },
+        { id: 'wechat', label: '💬 微信同玩好友' },
+        { id: 'add', label: friendRequests.length > 0 ? `➕ 添加/申请 (${friendRequests.length})` : '➕ 添加/申请' }
+      ];
+      const tabW = 212;
+      tabDefs.forEach((td, i) => {
+        const tx = mx + 20 + i * (tabW + 12);
+        const active = friendsTab === td.id;
+        render.fillRR(
+          ctx,
+          tx,
+          tabY,
+          tabW,
+          32,
+          10,
+          active ? '#10b981' : 'rgba(30, 41, 59, 0.9)',
+          active ? '#a7f3d0' : 'rgba(255,255,255,0.16)',
+          1.2
+        );
+        ctx.textAlign = 'center';
+        ctx.fillStyle = active ? '#0f172a' : '#e2e8f0';
+        ctx.font = '800 12px sans-serif';
+        ctx.fillText(td.label, tx + tabW / 2, tabY + 16.5);
+        if (td.id === 'add' && friendRequests.length > 0) {
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.arc(tx + tabW - 10, tabY + 8, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        buttons.push({
+          x: tx,
+          y: tabY,
+          w: tabW,
+          h: 32,
+          onTap: () => {
+            audio.button();
+            friendsTab = td.id;
+            if (td.id === 'wechat') initWxOpenDataFriends(true);
+            else refreshSocialData();
+          }
+        });
+      });
+
+      const bodyY = tabY + 42;
+      const bodyBottom = my + mh - 16;
+
+      // ==================== 页签 1：游戏好友 + 局内邀约 ====================
+      if (friendsTab === 'game') {
+        const roomCode = (inviteRoom && inviteRoom.code) || (round && round.roomCode) || '';
+        const stripH = inMatch ? 88 : 44;
+        render.fillRR(ctx, mx + 20, bodyY, mw - 40, stripH, 12, 'rgba(30, 41, 59, 0.84)', 'rgba(52, 211, 153, 0.35)', 1);
+
+        // 顶部快捷房间按钮
+        const quickBtns = [
+          {
+            label: inMatch ? `📤 微信邀好友 (#${roomCode || '生成'})` : '📤 微信开房邀好友',
+            w: 196,
+            bg: '#07c160',
+            fg: '#ffffff',
+            onTap: () => {
+              if (inMatch) ensureLiveInviteRoomForCurrentMatch();
+              else if (!inviteRoom) openRoomLobby({ mode: 'quad' });
+              triggerWeChatInvite();
+            }
+          },
+          {
+            label: '📋 复制房号',
+            w: 100,
+            bg: 'rgba(51, 65, 85, 0.95)',
+            fg: '#f8fafc',
+            onTap: () => {
+              audio.button();
+              const rm = inviteRoom || (inMatch ? ensureLiveInviteRoomForCurrentMatch() : null);
+              if (rm && rm.code) {
+                platform.copyText(rm.code, () => {
+                  platform.showToast(`📋 已复制房号 ${rm.code}`);
+                });
+              } else {
+                openRoomLobby({ mode: 'quad' });
+                showFriendsModal = false;
+              }
+            }
+          },
+          {
+            label: '🔑 输房号进房',
+            w: 112,
+            bg: '#38bdf8',
+            fg: '#0f172a',
+            onTap: () => {
+              audio.button();
+              platform.promptText('输入好友的 6 位房间号', '例如 842916', (val) => {
+                const cleaned = String(val || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 8);
+                if (!cleaned) return;
+                showFriendsModal = false;
+                audio.join();
+                openRoomLobby({ mode: mode || 'quad', code: cleaned, isHost: false, toast: `🔍 正在加入房间 #${cleaned}...` });
+              }, '加入');
+            }
+          },
+          {
+            label: '🔄 刷新状态',
+            w: 88,
+            bg: 'rgba(51, 65, 85, 0.9)',
+            fg: '#bae6fd',
+            onTap: () => { audio.button(); refreshSocialData(); platform.showToast('🔄 正在刷新好友在线状态...'); }
+          }
+        ];
+        let qx = mx + 30;
+        quickBtns.forEach((b) => {
+          render.fillRR(ctx, qx, bodyY + 7, b.w, 30, 9, b.bg, 'rgba(255,255,255,0.2)', 1);
+          ctx.textAlign = 'center';
+          ctx.fillStyle = b.fg;
+          ctx.font = '700 11px sans-serif';
+          ctx.fillText(b.label, qx + b.w / 2, bodyY + 22.5);
+          buttons.push({ x: qx, y: bodyY + 7, w: b.w, h: 30, onTap: b.onTap });
+          qx += b.w + 8;
+        });
+
+        // 局内席位条（显示 AI 席位可邀请好友热接管）
+        if (inMatch && round && Array.isArray(round.seats)) {
+          const sy = bodyY + 44;
+          const sc = round.seats.length;
+          const sw = Math.floor((mw - 60 - (sc - 1) * 8) / sc);
+          round.seats.forEach((s, i) => {
+            const sx = mx + 30 + i * (sw + 8);
+            render.fillRR(
+              ctx,
+              sx,
+              sy,
+              sw,
+              36,
+              9,
+              s.isHuman ? 'rgba(16, 185, 129, 0.2)' : 'rgba(15, 23, 42, 0.72)',
+              s.isHuman ? '#34d399' : 'rgba(251, 191, 36, 0.42)',
+              1
+            );
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#f8fafc';
+            ctx.font = '700 11px sans-serif';
+            ctx.fillText(`${s.avatar} ${s.name}`, sx + sw / 2, sy + 12);
+            ctx.fillStyle = s.isHuman ? '#6ee7b7' : '#fde68a';
+            ctx.font = '600 9.5px sans-serif';
+            ctx.fillText(s.isHuman ? '真人席位' : '🤖AI·点此邀友', sx + sw / 2, sy + 27);
+            if (!s.isHuman) {
+              buttons.push({
+                x: sx,
+                y: sy,
+                w: sw,
+                h: 36,
+                onTap: () => { ensureLiveInviteRoomForCurrentMatch(); triggerWeChatInvite(); }
+              });
+            }
+          });
+        }
+
+        // 游戏好友列表
+        const listTop = bodyY + stripH + 10;
+        if (!save.friends || save.friends.length === 0) {
+          render.fillRR(ctx, mx + 20, listTop, mw - 40, bodyBottom - listTop, 14, 'rgba(30, 41, 59, 0.5)', 'rgba(148,163,184,0.22)', 1);
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '700 13px sans-serif';
+          ctx.fillText('还没有游戏好友～', W / 2, (listTop + bodyBottom) / 2 - 12);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '500 11.5px sans-serif';
+          ctx.fillText('点击上方「➕ 添加/申请」搜 6 位 ID 加好友，或点「💬 微信同玩好友」查看微信好友！', W / 2, (listTop + bodyBottom) / 2 + 14);
+        } else {
+          const colW = Math.floor((mw - 50) / 2);
+          const rowH = 48;
+          const maxRows = Math.max(1, Math.floor((bodyBottom - listTop + 8) / (rowH + 8)));
+          save.friends.slice(0, maxRows * 2).forEach((f, idx) => {
+            const r = Math.floor(idx / 2);
+            const c = idx % 2;
+            const fx = mx + 20 + c * (colW + 10);
+            const fy = listTop + r * (rowH + 8);
+            const isOnline = f.onlineState === 'online' || f.onlineState === 'playing';
+            render.fillRR(
+              ctx,
+              fx,
+              fy,
+              colW,
+              rowH,
+              11,
+              'rgba(30, 41, 59, 0.92)',
+              isOnline ? 'rgba(52, 211, 153, 0.45)' : 'rgba(255,255,255,0.14)',
+              1.1
+            );
+            drawCircularAvatar(fx + 24, fy + rowH / 2, 15, f.avatar, f.avatarUrl);
+
+            ctx.textAlign = 'left';
+            ctx.fillStyle = '#f8fafc';
+            ctx.font = '700 12.5px sans-serif';
+            ctx.fillText(String(f.name || '牌友').slice(0, 7), fx + 46, fy + 16);
+
+            const stText = f.onlineState === 'playing'
+              ? '🀄对局中'
+              : f.onlineState === 'online'
+                ? '🟢在线'
+                : '⚪离线';
+            ctx.fillStyle = f.onlineState === 'online' ? '#4ade80' : f.onlineState === 'playing' ? '#fde047' : '#94a3b8';
+            ctx.font = '600 10px sans-serif';
+            ctx.fillText(`${stText}${f.shortId ? ` · ID:${f.shortId}` : ''}`, fx + 46, fy + 34);
+
+            // 邀请入局按钮（在线云好友直接发送游戏内实时弹窗邀约；离线好友自动走微信转发！）
+            const invW = 76;
+            const invX = fx + colW - invW - 30;
+            render.fillRR(ctx, invX, fy + 10, invW, 28, 8, isOnline ? '#10b981' : '#07c160', '#bbf7d0', 1);
+            ctx.textAlign = 'center';
+            ctx.fillStyle = isOnline ? '#0f172a' : '#ffffff';
+            ctx.font = '800 10.5px sans-serif';
+            ctx.fillText(isOnline ? '⚡直邀进桌' : '📨微信邀', invX + invW / 2, fy + 24.5);
+            buttons.push({
+              x: invX,
+              y: fy + 10,
+              w: invW,
+              h: 28,
+              onTap: () => {
+                audio.button();
+                const rm = inMatch ? ensureLiveInviteRoomForCurrentMatch() : (inviteRoom || (openRoomLobby({ mode: 'quad' }), inviteRoom));
+                const canPushDirect = Boolean(isOnline && cloud && cloud.isAvailable() && f.id && !String(f.id).startsWith('manual_') && rm && rm.code);
+                if (canPushDirect) {
+                  cloud.sendGameInvite(f.id, {
+                    code: rm.code,
+                    docId: rm.docId || '',
+                    mode: rm.mode || mode || 'quad',
+                    ruleset: save.ruleset,
+                    rounds: match ? match.totalRounds : save.matchRounds
+                  }).then((r) => {
+                    platform.showToast(r && r.ok ? `⚡ 已向在线好友 ${f.name} 发送实时进桌邀请！` : '已转为微信转发邀请');
+                  });
+                  if (round && screen === 'playing') {
+                    round.bannerText = `⚡ 已向在线好友 ${f.name} 发送实时入局邀请（房号 #${rm.code}）！`;
+                    round.bannerTimer = 3.2;
+                  }
+                } else {
+                  triggerWeChatInvite(f.name);
+                }
+              }
+            });
+
+            // 删除好友按钮
+            const delX = fx + colW - 24;
+            render.fillRR(ctx, delX, fy + 13, 18, 22, 6, 'rgba(71, 85, 105, 0.85)');
+            ctx.fillStyle = '#cbd5e1';
+            ctx.font = '700 9.5px sans-serif';
+            ctx.fillText('✕', delX + 9, fy + 24.5);
+            buttons.push({
+              x: delX,
+              y: fy + 13,
+              w: 18,
+              h: 22,
+              onTap: () => {
+                audio.button();
+                save.friends = save.friends.filter((item) => item.id !== f.id);
+                persist();
+                if (cloud && typeof cloud.removeCloudFriend === 'function') cloud.removeCloudFriend(f.id);
+              }
+            });
+          });
+        }
+      }
+
+      // ==================== 页签 2：微信同玩好友（开放数据域 Open Data Context） ====================
+      else if (friendsTab === 'wechat') {
+        const boxX = mx + 24;
+        const boxY = bodyY;
+        const boxW = mw - 48;
+        const boxH = 224;
+        render.fillRR(ctx, boxX, boxY, boxW, boxH, 14, 'rgba(15, 23, 42, 0.72)', 'rgba(56, 189, 248, 0.35)', 1.2);
+
+        const sharedCanvas = typeof platform.getSharedCanvas === 'function' ? platform.getSharedCanvas() : null;
+        if (sharedCanvas) {
+          try {
+            ctx.drawImage(sharedCanvas, boxX + 10, boxY + 6, boxW - 20, boxH - 12);
+          } catch (_) {}
+        } else {
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#bae6fd';
+          ctx.font = '700 14px sans-serif';
+          ctx.fillText('💬 微信同玩好友列表（微信小游戏开放数据域）', W / 2, boxY + 78);
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '500 12px sans-serif';
+          ctx.fillText('在微信小游戏内会自动展示所有玩过《饭饭碰碰屋》的微信好友真实头像、昵称与积分排行！', W / 2, boxY + 112);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '500 11px sans-serif';
+          ctx.fillText('（受微信隐私规则限制，未玩过本游戏的微信好友需先通过下方微信转发邀请进房）', W / 2, boxY + 140);
+        }
+
+        // 底部翻页 + 刷新 + 邀请更多微信好友
+        const ctrlY = boxY + boxH + 12;
+        const wxCtrlBtns = [
+          {
+            label: '◀ 上一页',
+            w: 92,
+            bg: 'rgba(51, 65, 85, 0.92)',
+            fg: '#f8fafc',
+            onTap: () => { audio.button(); platform.postOpenDataMessage({ type: 'page_delta', delta: -1 }); }
+          },
+          {
+            label: '🔄 刷新好友',
+            w: 102,
+            bg: 'rgba(56, 189, 248, 0.25)',
+            fg: '#bae6fd',
+            onTap: () => { audio.button(); initWxOpenDataFriends(true); }
+          },
+          {
+            label: '下一页 ▶',
+            w: 92,
+            bg: 'rgba(51, 65, 85, 0.92)',
+            fg: '#f8fafc',
+            onTap: () => { audio.button(); platform.postOpenDataMessage({ type: 'page_delta', delta: 1 }); }
+          },
+          {
+            label: '📤 邀请更多微信好友来玩',
+            w: 210,
+            bg: '#07c160',
+            fg: '#ffffff',
+            onTap: () => {
+              if (inMatch) ensureLiveInviteRoomForCurrentMatch();
+              else if (!inviteRoom) openRoomLobby({ mode: 'quad' });
+              triggerWeChatInvite();
+            }
+          }
+        ];
+        const totalCW = wxCtrlBtns.reduce((a, b) => a + b.w, 0) + (wxCtrlBtns.length - 1) * 10;
+        let cx = W / 2 - totalCW / 2;
+        wxCtrlBtns.forEach((b) => {
+          render.fillRR(ctx, cx, ctrlY, b.w, 34, 10, b.bg, 'rgba(255,255,255,0.2)', 1);
+          ctx.textAlign = 'center';
+          ctx.fillStyle = b.fg;
+          ctx.font = '700 11.5px sans-serif';
+          ctx.fillText(b.label, cx + b.w / 2, ctrlY + 17.5);
+          buttons.push({ x: cx, y: ctrlY, w: b.w, h: 34, onTap: b.onTap });
+          cx += b.w + 10;
+        });
+      }
+
+      // ==================== 页签 3：游戏内搜索加好友 + 审批好友申请 ====================
+      else {
+        // 搜索加好友操作条
+        render.fillRR(ctx, mx + 20, bodyY, mw - 40, 44, 12, 'rgba(30, 41, 59, 0.9)', 'rgba(56, 189, 248, 0.4)', 1.1);
+        const searchBtnW = 228;
+        render.fillRR(ctx, mx + 30, bodyY + 7, searchBtnW, 30, 9, '#38bdf8', '#bae6fd', 1);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '800 11.5px sans-serif';
+        ctx.fillText('🔍 搜 6 位游戏 ID / 昵称加好友', mx + 30 + searchBtnW / 2, bodyY + 22.5);
+        buttons.push({
+          x: mx + 30,
+          y: bodyY + 7,
+          w: searchBtnW,
+          h: 30,
+          onTap: () => {
+            audio.button();
+            platform.promptText('输入好友的 6 位游戏ID 或 昵称', '例如 583920 或 小明', (val) => {
+              const q = String(val || '').trim();
+              if (!q) return;
+              if (cloud && cloud.isAvailable()) {
+                playerSearchStatus = `🔍 正在搜索「${q}」...`;
+                cloud.searchPlayers(q).then((res) => {
+                  if (res && res.ok) {
+                    playerSearchResults = res.list || [];
+                    playerSearchStatus = playerSearchResults.length > 0
+                      ? `找到 ${playerSearchResults.length} 位玩家，点击右侧发送好友申请`
+                      : `未找到「${q}」，请核对 6 位游戏 ID 或让对方先登录游戏`;
+                  } else {
+                    playerSearchResults = [];
+                    playerSearchStatus = (res && res.reason) || '搜索失败';
+                  }
+                });
+              } else {
+                // 离线本地体验模式：支持模拟搜索并直接收藏为牌友
+                playerSearchResults = [{
+                  id: `manual_${Date.now()}`,
+                  shortId: /^\d{6}$/.test(q) ? q : String(100000 + Math.floor(Math.random() * 900000)),
+                  name: q.slice(0, 8),
+                  avatar: '🐼',
+                  avatarUrl: '',
+                  onlineState: 'offline'
+                }];
+                playerSearchStatus = '当前为本地模式，可直接添加至牌友录（微信云端开启后支持实时跨设备互加）';
+              }
+            }, '搜索');
+          }
+        });
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 10.5px sans-serif';
+        ctx.fillText(
+          playerSearchStatus || `我的ID: ${save.profile.shortId}（发给好友即可搜索添加）`,
+          mx + 270,
+          bodyY + 22.5
+        );
+
+        let curY = bodyY + 54;
+
+        // 展示搜索结果（最多 2 条）
+        if (playerSearchResults.length > 0) {
+          const colW = Math.floor((mw - 50) / 2);
+          playerSearchResults.slice(0, 2).forEach((p, i) => {
+            const px = mx + 20 + i * (colW + 10);
+            const alreadyFriend = (save.friends || []).some((f) => f.id === p.id || (p.shortId && f.shortId === p.shortId));
+            render.fillRR(ctx, px, curY, colW, 44, 10, 'rgba(30, 41, 59, 0.94)', '#38bdf8', 1.1);
+            drawCircularAvatar(px + 22, curY + 22, 14, p.avatar, p.avatarUrl);
+            ctx.textAlign = 'left';
+            ctx.fillStyle = '#f8fafc';
+            ctx.font = '700 12px sans-serif';
+            ctx.fillText(p.name, px + 44, curY + 15);
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '600 10px sans-serif';
+            ctx.fillText(`ID:${p.shortId}`, px + 44, curY + 31);
+
+            const abX = px + colW - 82;
+            render.fillRR(ctx, abX, curY + 9, 72, 26, 8, alreadyFriend ? '#475569' : '#10b981');
+            ctx.textAlign = 'center';
+            ctx.fillStyle = alreadyFriend ? '#cbd5e1' : '#0f172a';
+            ctx.font = '800 10.5px sans-serif';
+            ctx.fillText(alreadyFriend ? '已是好友' : '➕ 加好友', abX + 36, curY + 22.5);
+            if (!alreadyFriend) {
+              buttons.push({
+                x: abX,
+                y: curY + 9,
+                w: 72,
+                h: 26,
+                onTap: () => {
+                  audio.button();
+                  if (cloud && cloud.isAvailable() && !String(p.id).startsWith('manual_')) {
+                    cloud.sendFriendRequest(p.id).then((r) => {
+                      platform.showToast(r && r.ok ? `✅ 已向 ${p.name} 发送好友申请！` : '发送失败，请重试');
+                    });
+                    playerSearchStatus = `✅ 已向 ${p.name} 发送申请，对方同意后将自动双向成为好友！`;
+                  } else {
+                    upsertFriend(p);
+                    platform.showToast(`✅ 已添加好友 ${p.name}`);
+                    playerSearchResults = [];
+                    playerSearchStatus = `✅ 已添加 ${p.name} 到游戏好友列表！`;
+                  }
+                }
+              });
+            }
+          });
+          curY += 54;
+        }
+
+        // 收到的好友申请列表
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#fde68a';
+        ctx.font = '800 12.5px sans-serif';
+        ctx.fillText(`📬 收到的好友申请 (${friendRequests.length})`, mx + 22, curY + 10);
+        curY += 24;
+
+        if (friendRequests.length === 0) {
+          render.fillRR(ctx, mx + 20, curY, mw - 40, Math.max(66, bodyBottom - curY), 12, 'rgba(30, 41, 59, 0.5)', 'rgba(148,163,184,0.2)', 1);
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '600 12px sans-serif';
+          ctx.fillText('暂无待处理的好友申请', W / 2, curY + Math.max(66, bodyBottom - curY) / 2 - 8);
+          ctx.font = '500 11px sans-serif';
+          ctx.fillText('把你的 6 位游戏 ID 发给好友，或对局中点击真人头像即可直接互加好友！', W / 2, curY + Math.max(66, bodyBottom - curY) / 2 + 14);
+        } else {
+          friendRequests.slice(0, 3).forEach((req, idx) => {
+            const ry = curY + idx * 50;
+            if (ry + 44 > bodyBottom + 4) return;
+            render.fillRR(ctx, mx + 20, ry, mw - 40, 44, 10, 'rgba(30, 41, 59, 0.94)', '#fbbf24', 1.1);
+            drawCircularAvatar(mx + 44, ry + 22, 14, req.avatar, req.avatarUrl);
+            ctx.textAlign = 'left';
+            ctx.fillStyle = '#f8fafc';
+            ctx.font = '700 12.5px sans-serif';
+            ctx.fillText(`${req.name} 请求加你为游戏好友`, mx + 66, ry + 15);
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '600 10px sans-serif';
+            ctx.fillText(`ID: ${req.shortId}`, mx + 66, ry + 31);
+
+            const okX = mx + mw - 170;
+            render.fillRR(ctx, okX, ry + 9, 72, 26, 8, '#10b981');
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#0f172a';
+            ctx.font = '800 11px sans-serif';
+            ctx.fillText('✅ 同意', okX + 36, ry + 22.5);
+            buttons.push({
+              x: okX,
+              y: ry + 9,
+              w: 72,
+              h: 26,
+              onTap: () => {
+                audio.join();
+                if (cloud && typeof cloud.acceptFriendRequest === 'function') {
+                  cloud.acceptFriendRequest(req.fromId);
+                }
+                upsertFriend({ id: req.fromId, shortId: req.shortId, name: req.name, avatar: req.avatar, avatarUrl: req.avatarUrl });
+                friendRequests = friendRequests.filter((item) => item.fromId !== req.fromId);
+                platform.showToast(`🎉 已与 ${req.name} 成为游戏好友！`);
+              }
+            });
+
+            const noX = mx + mw - 90;
+            render.fillRR(ctx, noX, ry + 9, 58, 26, 8, 'rgba(71, 85, 105, 0.9)');
+            ctx.fillStyle = '#e2e8f0';
+            ctx.font = '700 11px sans-serif';
+            ctx.fillText('忽略', noX + 29, ry + 22.5);
+            buttons.push({
+              x: noX,
+              y: ry + 9,
+              w: 58,
+              h: 26,
+              onTap: () => {
+                audio.button();
+                friendRequests = friendRequests.filter((item) => item.fromId !== req.fromId);
+              }
+            });
+          });
+        }
+      }
     }
 
     function drawRoundEndModal(skin) {
@@ -3331,22 +5051,23 @@
         ctx.fillText(coinLine, W / 2, my + 210);
       }
 
-      // 各玩家本局涨跌 & 累计输赢豆卡片栏
+      // 各玩家本局涨跌 & 逐家番数明细卡片栏
       const pCount = round.seats.length;
       const cardGap = 10;
       const cardW = Math.floor((mw - 48 - (pCount - 1) * cardGap) / pCount);
-      const cardY = my + 236;
+      const cardY = my + 232;
       round.seats.forEach((s, idx) => {
         const cx = mx + 24 + idx * (cardW + cardGap);
         const roundDelta = s.beans - (s.roundStartBeans !== undefined ? s.roundStartBeans : s.beans);
         const initB = (match && match.players[idx]) ? match.players[idx].initialBeans : s.roundStartBeans;
         const totalDelta = s.beans - (initB !== undefined ? initB : s.beans);
+        const ld = (!res.isDraw && res.loserDetails) ? res.loserDetails[s.idx] : null;
         render.fillRR(
           ctx,
           cx,
           cardY,
           cardW,
-          72,
+          82,
           12,
           'rgba(30, 41, 59, 0.88)',
           roundDelta > 0 ? '#34d399' : roundDelta < 0 ? '#fb7185' : 'rgba(148,163,184,0.3)',
@@ -3355,17 +5076,25 @@
         ctx.textAlign = 'center';
         ctx.fillStyle = '#f8fafc';
         ctx.font = '700 12px sans-serif';
-        ctx.fillText(`${s.avatar} ${s.name}`, cx + cardW / 2, cardY + 17);
+        ctx.fillText(`${s.avatar} ${s.name}${s.isDealer ? '(庄)' : ''}`, cx + cardW / 2, cardY + 15);
 
         ctx.fillStyle = roundDelta > 0 ? '#4ade80' : roundDelta < 0 ? '#fda4af' : '#cbd5e1';
-        ctx.font = '800 13.5px sans-serif';
+        ctx.font = '800 13px sans-serif';
         const rdStr = roundDelta > 0 ? `+${roundDelta}` : String(roundDelta);
-        ctx.fillText(`本局 ${rdStr}豆`, cx + cardW / 2, cardY + 38);
+        const fanLabel = ld ? ` (${ld.fan}番)` : (!res.isDraw && res.seat && res.seat.idx === s.idx ? ' 🏆' : '');
+        ctx.fillText(`本局 ${rdStr}豆${fanLabel}`, cx + cardW / 2, cardY + 35);
+
+        if (ld && ld.tags && ld.tags.length > 0) {
+          const detailTag = ld.tags.join('·');
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '700 9.5px sans-serif';
+          ctx.fillText(detailTag.length > 16 ? `${detailTag.slice(0, 15)}…` : detailTag, cx + cardW / 2, cardY + 53);
+        }
 
         const tdStr = totalDelta > 0 ? `+${totalDelta}` : String(totalDelta);
         ctx.fillStyle = '#94a3b8';
-        ctx.font = '600 10.5px sans-serif';
-        ctx.fillText(`余${s.beans} (累计${tdStr})`, cx + cardW / 2, cardY + 58);
+        ctx.font = '600 10px sans-serif';
+        ctx.fillText(`余${s.beans} (累计${tdStr})`, cx + cardW / 2, cardY + 70);
       });
 
       // 底部按钮：未打满局数显示【下一局】，打满固定局数引导进入【总结算账单】

@@ -71,6 +71,143 @@
         }
       } catch (_) {}
 
+      // 微信头像图片缓存
+      const avatarImgCache = {};
+      function loadAvatarImage(url) {
+        if (!url || typeof wx.createImage !== 'function') return null;
+        if (avatarImgCache[url]) return avatarImgCache[url];
+        const img = wx.createImage();
+        img._loaded = false;
+        img.onload = () => { img._loaded = true; };
+        img.onerror = () => { img._loaded = false; };
+        img.src = url;
+        avatarImgCache[url] = img;
+        return img;
+      }
+
+      // 微信官方授权登录透明按钮管理（紧贴画布上的「微信登录」按钮坐标，离开页面自动隐藏/销毁）
+      let wxLoginBtn = null;
+      let wxLoginBtnKey = '';
+      let wxLoginCb = null;
+
+      function hideWxLoginButton() {
+        if (wxLoginBtn) {
+          try { wxLoginBtn.hide(); } catch (_) {}
+          try { wxLoginBtn.destroy(); } catch (_) {}
+          wxLoginBtn = null;
+          wxLoginBtnKey = '';
+        }
+      }
+
+      function syncWxLoginButton(rect, onProfile) {
+        if (!rect || typeof wx.createUserInfoButton !== 'function') {
+          hideWxLoginButton();
+          return;
+        }
+        wxLoginCb = onProfile;
+        const left = Math.round(offsetX + rect.x * scale);
+        const top = Math.round(offsetY + rect.y * scale);
+        const width = Math.max(40, Math.round(rect.w * scale));
+        const height = Math.max(24, Math.round(rect.h * scale));
+        const key = `${left},${top},${width},${height}`;
+        if (wxLoginBtn && wxLoginBtnKey === key) {
+          try { wxLoginBtn.show(); } catch (_) {}
+          return;
+        }
+        hideWxLoginButton();
+        try {
+          wxLoginBtn = wx.createUserInfoButton({
+            type: 'text',
+            text: '',
+            style: {
+              left,
+              top,
+              width,
+              height,
+              lineHeight: height,
+              backgroundColor: 'rgba(0, 0, 0, 0)',
+              color: 'rgba(0, 0, 0, 0)',
+              textAlign: 'center',
+              fontSize: 12,
+              borderRadius: 10
+            }
+          });
+          wxLoginBtnKey = key;
+          wxLoginBtn.onTap((res) => {
+            if (res && res.userInfo) {
+              hideWxLoginButton();
+              if (wxLoginCb) {
+                wxLoginCb({
+                  name: res.userInfo.nickName || '微信玩家',
+                  avatarUrl: res.userInfo.avatarUrl || '',
+                  wxLoggedIn: true
+                });
+              }
+            } else if (wx.showToast) {
+              wx.showToast({ title: '可随时点击微信登录，或继续游客试玩', icon: 'none', duration: 1800 });
+            }
+          });
+        } catch (_) {
+          wxLoginBtn = null;
+          wxLoginBtnKey = '';
+        }
+      }
+
+      // 静默检查是否已授权过微信头像昵称（老用户启动自动恢复微信头像与昵称）
+      function checkWxAuthProfile(cb) {
+        try {
+          if (typeof wx.getSetting !== 'function' || typeof wx.getUserInfo !== 'function') return;
+          wx.getSetting({
+            success: (st) => {
+              if (st && st.authSetting && st.authSetting['scope.userInfo']) {
+                wx.getUserInfo({
+                  success: (res) => {
+                    if (res && res.userInfo && cb) {
+                      cb({
+                        name: res.userInfo.nickName || '',
+                        avatarUrl: res.userInfo.avatarUrl || '',
+                        wxLoggedIn: true
+                      });
+                    }
+                  }
+                });
+              }
+            }
+          });
+        } catch (_) {}
+      }
+
+      // 开放数据域（微信同玩好友）桥接
+      let openDataCtx = null;
+      let sharedCanvas = null;
+      try {
+        if (typeof wx.getOpenDataContext === 'function') {
+          openDataCtx = wx.getOpenDataContext();
+          sharedCanvas = openDataCtx && openDataCtx.canvas ? openDataCtx.canvas : null;
+        }
+      } catch (_) {}
+
+      function postOpenDataMessage(msg) {
+        try {
+          if (openDataCtx && typeof openDataCtx.postMessage === 'function') {
+            openDataCtx.postMessage(msg);
+          }
+        } catch (_) {}
+      }
+
+      function reportWxCloudScore(score, wins) {
+        try {
+          if (typeof wx.setUserCloudStorage === 'function') {
+            wx.setUserCloudStorage({
+              KVDataList: [
+                { key: 'score', value: String(Math.round(Number(score) || 0)) },
+                { key: 'wins', value: String(Math.round(Number(wins) || 0)) }
+              ]
+            });
+          }
+        } catch (_) {}
+      }
+
       return {
         isWeChat: true,
         canvas,
@@ -82,6 +219,13 @@
         offsetY,
         capsule,
         onTap(cb) { tapCb = cb; },
+        loadAvatarImage,
+        syncWxLoginButton,
+        hideWxLoginButton,
+        checkWxAuthProfile,
+        getSharedCanvas: () => sharedCanvas,
+        postOpenDataMessage,
+        reportWxCloudScore,
         getStorage(k) {
           try { return wx.getStorageSync(k) || null; } catch (_) { return null; }
         },
@@ -150,14 +294,14 @@
           } catch (_) {}
           if (onDone) onDone(false);
         },
-        promptText(title, placeholder, onResult) {
+        promptText(title, placeholder, onResult, confirmText = '确定') {
           try {
             if (typeof wx.showModal === 'function') {
               wx.showModal({
                 title,
                 editable: true,
                 placeholderText: placeholder || '',
-                confirmText: '加入',
+                confirmText: confirmText || '确定',
                 cancelText: '取消',
                 success: (res) => {
                   if (res.confirm && res.content) onResult(res.content.trim());
@@ -202,6 +346,20 @@
       tapCb(((e.clientX - rect.left) / rect.width) * LOGICAL_W, ((e.clientY - rect.top) / rect.height) * LOGICAL_H);
     });
 
+    const avatarImgCache = {};
+    function loadAvatarImage(url) {
+      if (!url || typeof Image === 'undefined') return null;
+      if (avatarImgCache[url]) return avatarImgCache[url];
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img._loaded = false;
+      img.onload = () => { img._loaded = true; };
+      img.onerror = () => { img._loaded = false; };
+      img.src = url;
+      avatarImgCache[url] = img;
+      return img;
+    }
+
     return {
       isWeChat: false,
       canvas,
@@ -213,6 +371,13 @@
       offsetY: 0,
       capsule: null,
       onTap(cb) { tapCb = cb; },
+      loadAvatarImage,
+      syncWxLoginButton() {},
+      hideWxLoginButton() {},
+      checkWxAuthProfile() {},
+      getSharedCanvas: () => null,
+      postOpenDataMessage() {},
+      reportWxCloudScore() {},
       getStorage(k) {
         try {
           const raw = localStorage.getItem(k);

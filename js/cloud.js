@@ -13,8 +13,19 @@
   const CLOUD_ENV_ID = ''; // 留空自动使用默认云环境；如有多个环境可填环境 ID，如 'cloud1-xxxx'
   const COLLECTION = 'mj_rooms';
   const PLAYER_ID_KEY = 'lucky_tile_wx_player_id_v1';
+  const PLAYER_PROFILE_KEY = 'lucky_tile_wx_profile_v1';
 
   const AVATAR_POOL = ['🦊', '🐼', '🐨', '🐯', '🦁', '🐸'];
+
+  function makeShortId(pid) {
+    let h = 2166136261;
+    const str = String(pid || 'p');
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return String(100000 + (Math.abs(h) % 900000));
+  }
 
   function formatCloudError(err) {
     const raw = (err && (err.errMsg || err.message)) || String(err || '未知错误');
@@ -57,18 +68,320 @@
     let isHidden = false;
     let actionSeq = 0;
 
-    // 生成本机唯一玩家 ID 与默认昵称头像
+    // 生成本机唯一玩家 ID 与档案（默认游客身份可免登录试玩；支持微信登录与自由修改昵称）
     let playerId = platform && platform.getStorage ? platform.getStorage(PLAYER_ID_KEY) : null;
     if (!playerId) {
       playerId = 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
       if (platform && platform.setStorage) platform.setStorage(PLAYER_ID_KEY, playerId);
     }
     const avatarIdx = Math.abs(playerId.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) % AVATAR_POOL.length;
+    const savedProf = (platform && platform.getStorage ? platform.getStorage(PLAYER_PROFILE_KEY) : null) || {};
     const localProfile = {
       id: playerId,
-      name: '玩家' + playerId.slice(-3).toUpperCase(),
-      avatar: AVATAR_POOL[avatarIdx]
+      shortId: savedProf.shortId || makeShortId(playerId),
+      name: savedProf.name || ('游客' + makeShortId(playerId).slice(-4)),
+      avatar: savedProf.avatar || AVATAR_POOL[avatarIdx],
+      avatarUrl: savedProf.avatarUrl || '',
+      wxLoggedIn: Boolean(savedProf.wxLoggedIn),
+      customName: Boolean(savedProf.customName)
     };
+    let myProfileDocId = null;
+    let myProfileInitPromise = null;
+    let myCloudFriendIds = Array.isArray(savedProf.cloudFriendIds) ? [...savedProf.cloudFriendIds] : [];
+    const handledInviteIds = {};
+
+    function saveLocalProfile() {
+      if (platform && platform.setStorage) {
+        platform.setStorage(PLAYER_PROFILE_KEY, {
+          ...localProfile,
+          cloudFriendIds: myCloudFriendIds
+        });
+      }
+    }
+
+    function updateLocalProfile(patch = {}) {
+      if (patch.name !== undefined) {
+        const clean = String(patch.name).trim().slice(0, 10);
+        if (clean) localProfile.name = clean;
+      }
+      if (patch.avatar !== undefined && patch.avatar) localProfile.avatar = patch.avatar;
+      if (patch.avatarUrl !== undefined) localProfile.avatarUrl = patch.avatarUrl || '';
+      if (patch.wxLoggedIn !== undefined) localProfile.wxLoggedIn = Boolean(patch.wxLoggedIn);
+      if (patch.customName !== undefined) localProfile.customName = Boolean(patch.customName);
+      saveLocalProfile();
+      syncMyProfile();
+      return { ...localProfile };
+    }
+
+    /**
+     * 将本人档案同步至云数据库（kind: 'profile'，单玩家只写本人文档，100% 兼容「读取全部数据，修改本人数据」）
+     */
+    function syncMyProfile(extra = {}) {
+      if (!init() || !db) return Promise.resolve(false);
+      const now = Date.now();
+      const data = {
+        kind: 'profile',
+        playerId: localProfile.id,
+        shortId: localProfile.shortId,
+        name: localProfile.name,
+        avatar: localProfile.avatar,
+        avatarUrl: localProfile.avatarUrl || '',
+        wxLoggedIn: Boolean(localProfile.wxLoggedIn),
+        friends: myCloudFriendIds,
+        onlineAt: now,
+        status: extra.status || (activeRoomCode ? 'playing' : 'idle'),
+        roomCode: extra.roomCode !== undefined ? String(extra.roomCode || '') : String(activeRoomCode || ''),
+        roomDocId: extra.roomDocId !== undefined ? String(extra.roomDocId || '') : String(activeRoomDocId || ''),
+        roomMode: extra.roomMode || 'quad',
+        updatedAt: now
+      };
+      if (myProfileDocId) {
+        return db.collection(COLLECTION).doc(myProfileDocId).update({ data })
+          .then(() => true)
+          .catch(() => false);
+      }
+      if (myProfileInitPromise) {
+        return myProfileInitPromise.then(() => (myProfileDocId
+          ? db.collection(COLLECTION).doc(myProfileDocId).update({ data }).then(() => true).catch(() => false)
+          : false));
+      }
+      myProfileInitPromise = db.collection(COLLECTION)
+        .where({ kind: 'profile', playerId: localProfile.id })
+        .limit(1)
+        .get()
+        .then((res) => {
+          const hit = res && Array.isArray(res.data) && res.data[0];
+          if (hit && hit._id) {
+            myProfileDocId = hit._id;
+            if (Array.isArray(hit.friends)) {
+              const merged = Array.from(new Set([...myCloudFriendIds, ...hit.friends]));
+              myCloudFriendIds = merged;
+              data.friends = merged;
+              saveLocalProfile();
+            }
+            return db.collection(COLLECTION).doc(myProfileDocId).update({ data }).then(() => true);
+          }
+          return db.collection(COLLECTION).add({ data }).then((addRes) => {
+            myProfileDocId = addRes && addRes._id;
+            return true;
+          });
+        })
+        .catch(() => false)
+        .finally(() => { myProfileInitPromise = null; });
+      return myProfileInitPromise;
+    }
+
+    /**
+     * 按 6 位游戏 ID 或昵称搜索真实在线/云端玩家
+     */
+    function searchPlayers(keyword) {
+      if (!init() || !db) return Promise.resolve({ ok: false, reason: '未连接微信云开发', list: [] });
+      const q = String(keyword || '').trim();
+      if (!q) return Promise.resolve({ ok: true, list: [] });
+      const isDigits = /^\d{6}$/.test(q);
+      const query = isDigits
+        ? db.collection(COLLECTION).where({ kind: 'profile', shortId: q }).limit(10).get()
+        : db.collection(COLLECTION).where({ kind: 'profile' }).orderBy('updatedAt', 'desc').limit(50).get();
+      return query.then((res) => {
+        const docs = (res && Array.isArray(res.data)) ? res.data : [];
+        const qLow = q.toLowerCase();
+        const now = Date.now();
+        const seenPid = {};
+        const list = docs
+          .filter((d) => d && d.playerId && d.playerId !== localProfile.id && !seenPid[d.playerId])
+          .filter((d) => isDigits || String(d.name || '').toLowerCase().includes(qLow) || String(d.shortId || '').includes(q))
+          .filter((d) => { seenPid[d.playerId] = true; return true; })
+          .slice(0, 10)
+          .map((d) => ({
+            id: d.playerId,
+            shortId: d.shortId || makeShortId(d.playerId),
+            name: d.name || '牌友',
+            avatar: d.avatar || '🐼',
+            avatarUrl: d.avatarUrl || '',
+            onlineState: (now - (d.onlineAt || 0) < 55000) ? (d.status === 'playing' ? 'playing' : 'online') : 'offline',
+            roomCode: d.roomCode || ''
+          }));
+        return { ok: true, list };
+      }).catch((err) => ({ ok: false, reason: formatCloudError(err), list: [] }));
+    }
+
+    function sendFriendRequest(targetPlayerId) {
+      if (!init() || !db || !targetPlayerId || targetPlayerId === localProfile.id) {
+        return Promise.resolve({ ok: false, reason: '当前无法发送好友申请' });
+      }
+      return db.collection(COLLECTION).add({
+        data: {
+          kind: 'friend_req',
+          fromId: localProfile.id,
+          fromShortId: localProfile.shortId,
+          fromName: localProfile.name,
+          fromAvatar: localProfile.avatar,
+          fromAvatarUrl: localProfile.avatarUrl || '',
+          toId: String(targetPlayerId),
+          createdAt: Date.now()
+        }
+      }).then(() => ({ ok: true }))
+        .catch((err) => ({ ok: false, reason: formatCloudError(err) }));
+    }
+
+    function acceptFriendRequest(fromPlayerId) {
+      if (!fromPlayerId) return Promise.resolve(false);
+      const fid = String(fromPlayerId);
+      if (!myCloudFriendIds.includes(fid)) {
+        myCloudFriendIds.push(fid);
+        saveLocalProfile();
+      }
+      if (!init() || !db) return Promise.resolve(true);
+      return Promise.all([
+        syncMyProfile(),
+        db.collection(COLLECTION).add({
+          data: {
+            kind: 'friend_ack',
+            fromId: localProfile.id,
+            fromShortId: localProfile.shortId,
+            fromName: localProfile.name,
+            fromAvatar: localProfile.avatar,
+            fromAvatarUrl: localProfile.avatarUrl || '',
+            toId: fid,
+            createdAt: Date.now()
+          }
+        }).catch(() => null)
+      ]).then(() => true);
+    }
+
+    function removeCloudFriend(friendId) {
+      myCloudFriendIds = myCloudFriendIds.filter((id) => id !== friendId);
+      saveLocalProfile();
+      return syncMyProfile();
+    }
+
+    function fetchFriendsProfiles(extraIds = []) {
+      if (!init() || !db) return Promise.resolve([]);
+      const allIds = Array.from(new Set([...myCloudFriendIds, ...(extraIds || [])])).filter((id) => id && id !== localProfile.id);
+      if (allIds.length === 0) return Promise.resolve([]);
+      const _ = db.command;
+      const query = (_ && typeof _.in === 'function')
+        ? db.collection(COLLECTION).where({ kind: 'profile', playerId: _.in(allIds.slice(0, 20)) }).limit(20).get()
+        : db.collection(COLLECTION).where({ kind: 'profile' }).orderBy('updatedAt', 'desc').limit(50).get();
+      return query.then((res) => {
+        const docs = (res && Array.isArray(res.data)) ? res.data : [];
+        const now = Date.now();
+        return docs
+          .filter((d) => d && allIds.includes(d.playerId))
+          .map((d) => ({
+            id: d.playerId,
+            shortId: d.shortId || makeShortId(d.playerId),
+            name: d.name || '牌友',
+            avatar: d.avatar || '🐼',
+            avatarUrl: d.avatarUrl || '',
+            wxLoggedIn: Boolean(d.wxLoggedIn),
+            onlineState: (now - (d.onlineAt || 0) < 55000) ? (d.status === 'playing' ? 'playing' : 'online') : 'offline',
+            roomCode: d.roomCode || ''
+          }));
+      }).catch(() => []);
+    }
+
+    /**
+     * 给在线游戏好友发送实时局内邀请弹窗（对方游戏内直接弹出接受进桌横幅！）
+     */
+    function sendGameInvite(toPlayerId, roomInfo = {}) {
+      if (!init() || !db || !toPlayerId) return Promise.resolve({ ok: false, reason: '未连接微信云开发' });
+      return db.collection(COLLECTION).add({
+        data: {
+          kind: 'game_invite',
+          fromId: localProfile.id,
+          fromName: localProfile.name,
+          fromAvatar: localProfile.avatar,
+          fromAvatarUrl: localProfile.avatarUrl || '',
+          toId: String(toPlayerId),
+          roomCode: String(roomInfo.code || activeRoomCode || ''),
+          roomDocId: String(roomInfo.docId || activeRoomDocId || ''),
+          mode: roomInfo.mode || 'quad',
+          ruleset: roomInfo.ruleset || 'shenyang',
+          rounds: Number(roomInfo.rounds) || 4,
+          createdAt: Date.now()
+        }
+      }).then(() => ({ ok: true }))
+        .catch((err) => ({ ok: false, reason: formatCloudError(err) }));
+    }
+
+    /**
+     * 轮询社交收件箱：新好友申请 + 对方已同意的双向好友回执 + 实时游戏内入局邀请
+     */
+    function pollSocialInbox() {
+      if (!init() || !db) return Promise.resolve({ requests: [], newFriends: [], invite: null });
+      const now = Date.now();
+      return Promise.all([
+        db.collection(COLLECTION).where({ kind: 'friend_req', toId: localProfile.id }).orderBy('createdAt', 'desc').limit(15).get().catch(() => ({ data: [] })),
+        db.collection(COLLECTION).where({ kind: 'friend_ack', toId: localProfile.id }).orderBy('createdAt', 'desc').limit(15).get().catch(() => ({ data: [] })),
+        db.collection(COLLECTION).where({ kind: 'game_invite', toId: localProfile.id }).orderBy('createdAt', 'desc').limit(5).get().catch(() => ({ data: [] }))
+      ]).then(([reqRes, ackRes, invRes]) => {
+        const ackDocs = (ackRes && Array.isArray(ackRes.data)) ? ackRes.data : [];
+        const newFriends = [];
+        let changed = false;
+        ackDocs.forEach((a) => {
+          if (a && a.fromId && !myCloudFriendIds.includes(a.fromId)) {
+            myCloudFriendIds.push(a.fromId);
+            changed = true;
+            newFriends.push({
+              id: a.fromId,
+              shortId: a.fromShortId || makeShortId(a.fromId),
+              name: a.fromName || '牌友',
+              avatar: a.fromAvatar || '🐼',
+              avatarUrl: a.fromAvatarUrl || ''
+            });
+          }
+        });
+        if (changed) {
+          saveLocalProfile();
+          syncMyProfile();
+        }
+
+        const reqDocs = (reqRes && Array.isArray(reqRes.data)) ? reqRes.data : [];
+        const seenFrom = {};
+        const requests = [];
+        reqDocs.forEach((r) => {
+          if (!r || !r.fromId || r.fromId === localProfile.id) return;
+          if (myCloudFriendIds.includes(r.fromId) || seenFrom[r.fromId]) return;
+          seenFrom[r.fromId] = true;
+          requests.push({
+            id: r._id || r.fromId,
+            fromId: r.fromId,
+            shortId: r.fromShortId || makeShortId(r.fromId),
+            name: r.fromName || '牌友',
+            avatar: r.fromAvatar || '🐼',
+            avatarUrl: r.fromAvatarUrl || '',
+            createdAt: r.createdAt || 0
+          });
+        });
+
+        const invDocs = (invRes && Array.isArray(invRes.data)) ? invRes.data : [];
+        let invite = null;
+        for (const inv of invDocs) {
+          if (!inv || !inv.roomCode || handledInviteIds[inv._id || inv.createdAt]) continue;
+          if (now - (inv.createdAt || 0) <= 95000) {
+            invite = {
+              id: inv._id || String(inv.createdAt),
+              fromId: inv.fromId,
+              fromName: inv.fromName || '好友',
+              fromAvatar: inv.fromAvatar || '🐼',
+              fromAvatarUrl: inv.fromAvatarUrl || '',
+              roomCode: inv.roomCode,
+              roomDocId: inv.roomDocId || '',
+              mode: inv.mode || 'quad',
+              ruleset: inv.ruleset || 'shenyang',
+              rounds: inv.rounds || 4
+            };
+            break;
+          }
+        }
+        return { requests, newFriends, invite };
+      });
+    }
+
+    function markInviteHandled(inviteId) {
+      if (inviteId) handledInviteIds[inviteId] = true;
+    }
 
     function getDocSignature(doc) {
       if (!doc) return '';
@@ -120,13 +433,14 @@
       sorted.forEach((g) => {
         if (!g || !g.playerId) return;
         let idx = seats.findIndex((s, i) => i > 0 && s && s.id === g.playerId);
-        if (idx === -1 && hostRoomCache.status === 'waiting') {
+        if (idx === -1 && (hostRoomCache.status === 'waiting' || hostRoomCache.status === 'playing')) {
           idx = seats.findIndex((s, i) => i > 0 && !s);
           if (idx > 0) {
             seats[idx] = {
               id: g.playerId,
               name: g.name || `好友${idx}`,
               avatar: g.avatar || AVATAR_POOL[(idx + 1) % AVATAR_POOL.length],
+              avatarUrl: g.avatarUrl || '',
               isHost: false,
               joinedAt: g.joinedAt || Date.now()
             };
@@ -277,8 +591,9 @@
       const seats = new Array(seatCount).fill(null);
       seats[0] = {
         id: localProfile.id,
-        name: (hostProfile && hostProfile.name) || '房主',
+        name: (hostProfile && hostProfile.name) || localProfile.name || '房主',
         avatar: (hostProfile && hostProfile.avatar) || localProfile.avatar,
+        avatarUrl: (hostProfile && hostProfile.avatarUrl) || localProfile.avatarUrl || '',
         isHost: true,
         joinedAt: Date.now()
       };
@@ -335,9 +650,7 @@
           const seats = room.seats.map((s) => (s ? { ...s } : null));
           let seatIdx = seats.findIndex((s, i) => i > 0 && s && s.id === localProfile.id);
           if (seatIdx === -1) {
-            if (room.status === 'playing') {
-              return { ok: false, reason: '该房间已经开始对局了' };
-            }
+            // 支持局中热加入：只要牌桌还有空位(AI 托管席位)，好友即可随时进房接管！
             seatIdx = seats.findIndex((s, i) => i > 0 && !s);
             if (seatIdx === -1) {
               return { ok: false, reason: '房间人数已满' };
@@ -355,8 +668,9 @@
             code: activeRoomCode,
             roomDocId: activeRoomDocId,
             playerId: localProfile.id,
-            name: (guestProfile && guestProfile.name) || `好友${seatIdx}`,
-            avatar: (guestProfile && guestProfile.avatar) || AVATAR_POOL[(seatIdx + 1) % AVATAR_POOL.length],
+            name: (guestProfile && guestProfile.name) || localProfile.name || `好友${seatIdx}`,
+            avatar: (guestProfile && guestProfile.avatar) || localProfile.avatar || AVATAR_POOL[(seatIdx + 1) % AVATAR_POOL.length],
+            avatarUrl: (guestProfile && guestProfile.avatarUrl) || localProfile.avatarUrl || '',
             actionSeq: 0,
             actionJson: '',
             joinedAt: Date.now(),
@@ -526,7 +840,18 @@
     return {
       init,
       isAvailable: () => init(),
-      getLocalProfile: () => localProfile,
+      getLocalProfile: () => ({ ...localProfile }),
+      updateLocalProfile,
+      getCloudFriendIds: () => [...myCloudFriendIds],
+      syncMyProfile,
+      searchPlayers,
+      sendFriendRequest,
+      acceptFriendRequest,
+      removeCloudFriend,
+      fetchFriendsProfiles,
+      sendGameInvite,
+      pollSocialInbox,
+      markInviteHandled,
       getActiveRoomCode: () => activeRoomCode,
       getActiveDocId: () => activeRoomDocId,
       createRoom,
