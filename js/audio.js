@@ -543,6 +543,17 @@
       });
     }
 
+    bigWin() {
+      this.playSfx('big_win', 0.96, () => {
+        [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98].forEach((f, i) => this.tone(f, f, 0.28, 'sine', 0.1, i * 0.055));
+      });
+    }
+
+    announceChat(chatKey, fallbackText = '') {
+      if (!chatKey) return;
+      this.playVoice(chatKey, fallbackText, 15);
+    }
+
     lose() {
       this.playSfx('lose', 0.72, () => {
         [659.25, 587.33, 523.25, 440].forEach((f, i) => this.tone(f, f, 0.16, 'sine', 0.065, i * 0.09));
@@ -569,7 +580,19 @@
     }
 
     propHit(propId) {
-      if (propId === 'egg' || propId === 'tomato') {
+      if (propId === 'alarm') {
+        this.playSfx('alarm', 0.92, () => {
+          this.tone(1980, 2460, 0.24, 'square', 0.07, 0);
+        });
+      } else if (propId === 'freeze') {
+        this.playSfx('freeze', 0.90, () => {
+          [1567.98, 2093, 2637, 3135.96].forEach((f, i) => this.tone(f, f, 0.18, 'sine', 0.06, i * 0.04));
+        });
+      } else if (propId === 'firecracker') {
+        this.playSfx('firecracker', 0.94, () => {
+          for (let i = 0; i < 6; i++) this.clackNoise(0.03, 1400 + i * 180, 1.5, 0.22, i * 0.065);
+        });
+      } else if (propId === 'egg' || propId === 'tomato') {
         this.playSfx('splat', 0.90, () => {
           this.clackNoise(0.08, 900, 1.4, 0.22, 0);
           this.tone(240, 85, 0.12, 'triangle', 0.12, 0);

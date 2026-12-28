@@ -583,7 +583,7 @@
       lastDocSignature = '';
     }
 
-    function createRoom({ code, mode, ruleset, rounds, hostProfile }) {
+    function createRoom({ code, mode, ruleset, rounds, hostProfile, isMatchmaking = false, tierId = 'happy', status = 'waiting' }) {
       if (!init() || !db) {
         return Promise.resolve({ ok: false, reason: initError || '未开通微信云开发' });
       }
@@ -603,8 +603,10 @@
         code: String(code),
         mode,
         ruleset,
+        tierId: String(tierId || 'happy'),
+        isMatchmaking: Boolean(isMatchmaking),
         rounds: Number(rounds) || 4,
-        status: 'waiting',
+        status: status || 'waiting',
         seats,
         version: 0,
         stateJson: '',
@@ -619,9 +621,63 @@
           amHost = true;
           hostRoomCache = { _id: activeRoomDocId, ...data };
           Object.keys(processedGuestSeqs).forEach((k) => delete processedGuestSeqs[k]);
-          return { ok: true, seatIdx: 0, docId: activeRoomDocId, room: { ...hostRoomCache } };
+          return { ok: true, isHost: true, seatIdx: 0, docId: activeRoomDocId, code: String(code), room: { ...hostRoomCache } };
         })
         .catch((err) => ({ ok: false, reason: formatCloudError(err) }));
+    }
+
+    /**
+     * 快速匹配公开队列：优先加入同玩法/同场次且 12 秒内活跃的匹配房；若暂无则自建匹配房等其他真人进来
+     * （100% 兼容「读取全部数据，修改本人数据」免云函数架构）
+     */
+    function findOrCreateMatchRoom({ mode = 'quad', ruleset = 'shenyang', tierId = 'happy', rounds = 4, hostProfile }) {
+      if (!init() || !db) {
+        return Promise.resolve({ ok: false, reason: initError || '离线单机模式' });
+      }
+      const now = Date.now();
+      return db.collection(COLLECTION)
+        .where({
+          kind: 'room',
+          isMatchmaking: true,
+          status: 'matching',
+          mode,
+          ruleset,
+          tierId: String(tierId || 'happy')
+        })
+        .orderBy('updatedAt', 'desc')
+        .limit(8)
+        .get()
+        .then((res) => {
+          const docs = (res && Array.isArray(res.data)) ? res.data : [];
+          const candidate = docs.find((r) => (
+            r && r._id && Array.isArray(r.seats)
+            && (now - (r.updatedAt || 0) < 12000)
+            && r.seats[0] && r.seats[0].id !== localProfile.id
+            && r.seats.some((s) => !s)
+          ));
+          if (candidate) {
+            return joinRoom(candidate.code, hostProfile, candidate._id).then((jr) => {
+              if (jr && jr.ok) {
+                return { ...jr, isHost: false, code: String(candidate.code) };
+              }
+              const freshCode = String(100000 + Math.floor(Math.random() * 900000));
+              return createRoom({ code: freshCode, mode, ruleset, rounds, hostProfile, isMatchmaking: true, tierId, status: 'matching' });
+            });
+          }
+          const freshCode = String(100000 + Math.floor(Math.random() * 900000));
+          return createRoom({ code: freshCode, mode, ruleset, rounds, hostProfile, isMatchmaking: true, tierId, status: 'matching' });
+        })
+        .catch((err) => ({ ok: false, reason: formatCloudError(err) }));
+    }
+
+    function cancelMatchRoom() {
+      if (amHost && activeRoomDocId && init() && db) {
+        const docId = activeRoomDocId;
+        db.collection(COLLECTION).doc(docId).update({
+          data: { status: 'cancelled', updatedAt: Date.now() }
+        }).catch(() => {});
+      }
+      closeWatcher();
     }
 
     function joinRoom(code, guestProfile, targetDocId = '') {
@@ -856,6 +912,8 @@
       getActiveDocId: () => activeRoomDocId,
       createRoom,
       joinRoom,
+      findOrCreateMatchRoom,
+      cancelMatchRoom,
       updateRoomConfig,
       pushState,
       sendAction,
