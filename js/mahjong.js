@@ -43,8 +43,8 @@
       rulesDetail: [
         '• 混牌与鸡牌：翻牌下张为【混】(万能牌，不可打不可吃碰杠，误打不能胡，可顶幺九)。序数牌另两花色同点为【鸡】；风牌/箭牌按循环定混与鸡，每张鸡+1番。',
         '• 胡牌条件：点炮须开门，自摸可【站着提】(+1番)；正常须三色齐 + 带幺九(1/9/东南西北中发白/混均可顶幺九) + 有大叉(碰/刻/杠，东南西北中发白作掌可免叉)；七对、飘胡可缺门缺幺九！',
-        '• 特色番型：自摸/庄家/站着提/闭门/杠上开花(×2)/海底捞/四归一/二八/鸡牌/三岔/四岔(+2)/飘胡/手把一/七对/大哥大。',
-        '• 输三家结算：无论自摸还是点炮，其余各家均需赔付；点炮者额外多1番，且各输家亮出的吃/碰/明杠若带番(亮鸡/亮二八/亮三岔/亮大哥大)均叠加到其输番中！胡后翻宝另计宝分。'
+        '• 特色番型：素胡(无混+1)/自摸/庄家/站着提/闭门/杠上开花(×2)/海底捞/四归一/二八/鸡牌/三叉(+1)/四叉(+1)/飘胡(+1)/手把一/七对/大哥大。注：胡飘时三叉与四叉均单独计算；用混顶的二八或碰/叉不计番！',
+        '• 输三家结算：无论自摸还是点炮，其余各家均需赔付；点炮者额外多1番，对手未开门(没吃碰明杠)也算闭门+1番，且各输家亮出的吃/碰/明杠若带番(亮鸡/亮二八/亮三叉/亮四叉/亮大哥大)均叠加到其输番中！胡后翻宝另计宝分。'
       ],
       hasHonors: true,
       hasWild: true,
@@ -282,8 +282,8 @@
     return list;
   }
 
-  // 递归收集所有合法面子拆解（用于精确判定沈阳有叉、辽阳三岔/四岔与二八刻子/作掌）
-  function collectMeldDecompositions(counts, wilds, tripletTiles = [], out = []) {
+  // 递归收集所有合法面子拆解（区分纯自然刻子与用混顶替的刻子，用于精确判定辽阳三叉/四叉与二八）
+  function collectMeldDecompositions(counts, wilds, tripletTiles = [], naturalTripletTiles = [], out = []) {
     let idx = -1;
     for (let i = 0; i < 34; i++) {
       if (counts[i] > 0) {
@@ -299,16 +299,20 @@
         ok: true,
         hasTriplet: totalTriplets > 0,
         tripletCount: totalTriplets,
-        tripletTiles: [...tripletTiles]
+        tripletTiles: [...tripletTiles],
+        naturalTripletCount: naturalTripletTiles.length,
+        naturalTripletTiles: [...naturalTripletTiles]
       });
       return out;
     }
 
-    // 1. 刻子（被当作碰牌/暗刻）
+    // 1. 刻子（纯自然3张刻子才计入 naturalTripletTiles；用混顶替的刻子不计入自然刻子）
     if (counts[idx] >= 3) {
       counts[idx] -= 3;
       tripletTiles.push(idx);
-      collectMeldDecompositions(counts, wilds, tripletTiles, out);
+      naturalTripletTiles.push(idx);
+      collectMeldDecompositions(counts, wilds, tripletTiles, naturalTripletTiles, out);
+      naturalTripletTiles.pop();
       tripletTiles.pop();
       counts[idx] += 3;
     } else if (counts[idx] + wilds >= 3) {
@@ -316,7 +320,7 @@
       const orig = counts[idx];
       counts[idx] = 0;
       tripletTiles.push(idx);
-      collectMeldDecompositions(counts, wilds - needWild, tripletTiles, out);
+      collectMeldDecompositions(counts, wilds - needWild, tripletTiles, naturalTripletTiles, out);
       tripletTiles.pop();
       counts[idx] = orig;
     }
@@ -330,7 +334,7 @@
         counts[idx] -= 1;
         counts[idx + 1] -= take1;
         counts[idx + 2] -= take2;
-        collectMeldDecompositions(counts, wilds - needWild, tripletTiles, out);
+        collectMeldDecompositions(counts, wilds - needWild, tripletTiles, naturalTripletTiles, out);
         counts[idx] += 1;
         counts[idx + 1] += take1;
         counts[idx + 2] += take2;
@@ -339,7 +343,7 @@
       // [混(7), 8, 9] 顺子
       counts[idx] -= 1;
       counts[idx + 1] -= 1;
-      collectMeldDecompositions(counts, wilds - 1, tripletTiles, out);
+      collectMeldDecompositions(counts, wilds - 1, tripletTiles, naturalTripletTiles, out);
       counts[idx] += 1;
       counts[idx + 1] += 1;
     }
@@ -349,8 +353,9 @@
 
   /**
    * 计算辽阳麻将【二八】数量：
-   * - 只有被当作碰牌（副露碰/杠、手牌刻子）或者作掌（将牌）或者七对中，对应的 2/8 才算二八（顺子/吃牌中的 2/8 不算）
-   * - 七对中每对 2/8 算 1 个二八（4张相同的 2/8 在七对中算 2 个二八）
+   * - 只有纯正（不用混顶替）的碰牌/杠牌/手牌自然刻子、自然作掌（将牌）或七对中的纯正 2/8 对子才算二八
+   * - 用混顶的 2/8（如七对中 1张二万+1张混、或手牌中 2张二万+1张混作刻/1张二万+1张混作掌）均不算二八！
+   * - 七对中每对纯正 2/8 算 1 个二八（4张相同的 2/8 在七对中算 2 个二八；3张+1混仅算 1 个二八）
    * - 正常 3n+2 胡牌中，同一种 2/8 即使有 4 张也最多只能算 1 个二八
    */
   function calcLiaoyangErBa(shape, counts, melds, wildId) {
@@ -361,13 +366,14 @@
       for (let s = 0; s < 3; s++) {
         const id2 = s * 9 + 1;
         const id8 = s * 9 + 7;
-        if (id2 !== wildId && counts[id2] > 0) erBaPairs += Math.ceil(counts[id2] / 2);
-        if (id8 !== wildId && counts[id8] > 0) erBaPairs += Math.ceil(counts[id8] / 2);
+        // 严格向下取整：1张2万+1张混不能算二八，必须2张真牌成对才算！
+        if (id2 !== wildId && counts[id2] >= 2) erBaPairs += Math.floor(counts[id2] / 2);
+        if (id8 !== wildId && counts[id8] >= 2) erBaPairs += Math.floor(counts[id8] / 2);
       }
       return erBaPairs;
     }
 
-    // 正常胡牌：收集被当作碰牌(碰/杠/手牌刻子)或作掌的 2/8 牌种（去重保证 4 个一样的最多算 1 个二八）
+    // 正常胡牌/飘胡：仅统计不含混的碰/杠副露、纯自然手牌刻子与纯自然将牌中的 2/8（去重保证 4 个一样的最多算 1 个二八）
     const erBaSet = new Set();
     for (const m of melds || []) {
       if (m.type === 'pong' || m.type === 'kong' || (!m.type && (m.count || 3) >= 3)) {
@@ -375,12 +381,11 @@
         if (isErBaTile(tid)) erBaSet.add(tid);
       }
     }
-    if (shape.tripletTiles) {
-      for (const tid of shape.tripletTiles) {
-        if (isErBaTile(tid)) erBaSet.add(tid);
-      }
+    const natTriplets = shape.naturalTripletTiles || [];
+    for (const tid of natTriplets) {
+      if (isErBaTile(tid)) erBaSet.add(tid);
     }
-    if (isErBaTile(shape.pairTile)) {
+    if (shape.pairIsNatural && isErBaTile(shape.pairTile)) {
       erBaSet.add(shape.pairTile);
     }
     return erBaSet.size;
@@ -398,7 +403,7 @@
   }
 
   /**
-   * 检查标准牌型结构（不校验地方门槛），优先选择高番拆法（兼顾飘胡、三岔/四岔与辽阳二八）
+   * 检查标准牌型结构（不校验地方门槛），优先选择高番拆法（兼顾飘胡、纯自然三叉/四叉与辽阳二八）
    */
   function checkBasicHuShape(hand, melds = [], wildId = -1, allowSevenPairs = true) {
     if (hand.length % 3 !== 2) return null;
@@ -426,7 +431,10 @@
           hasTripletInHand: false,
           tripletCount: 0,
           tripletTiles: [],
-          pairTile: -1
+          naturalTripletCount: 0,
+          naturalTripletTiles: [],
+          pairTile: -1,
+          pairIsNatural: false
         };
         res.erBaCount = calcLiaoyangErBa(res, counts, melds, wildId);
         return res;
@@ -437,8 +445,8 @@
     const meldTriplets = (melds || []).filter((m) => m.type === 'pong' || m.type === 'kong' || (!m.type && (m.count || 3) >= 3)).length;
 
     function scoreCandidate(cand) {
-      const totalTriplets = cand.tripletCount + meldTriplets;
-      const chaFan = totalTriplets >= 4 ? 2 : totalTriplets === 3 ? 1 : 0;
+      const natTotalTriplets = (cand.naturalTripletCount || 0) + meldTriplets;
+      const chaFan = (natTotalTriplets >= 3 ? 1 : 0) + (natTotalTriplets >= 4 ? 1 : 0);
       // 优先选择满足「有大叉（碰/杠/刻）或东南西北中发白/双混作掌」的合法拆法，避免高番拆解误漏合法胡牌
       const candHasChaOrHonorPair = meldTriplets > 0
         || cand.hasTripletInHand
@@ -448,6 +456,7 @@
       return (cand.isPiao ? 1000 : 0)
         + (candHasChaOrHonorPair ? 200 : 0)
         + (chaFan + cand.erBaCount) * 20
+        + (cand.naturalTripletCount || 0) * 4
         + cand.tripletCount * 2
         + (cand.hasTripletInHand ? 1 : 0);
     }
@@ -455,7 +464,7 @@
     let bestRes = null;
     let bestScore = -1;
 
-    function evaluateDecomps(decomps, pairTile, remWilds) {
+    function evaluateDecomps(decomps, pairTile, pairIsNatural, remWilds) {
       const isPiaoAll = !meldsHasChi && checkAllTriplets(counts, remWilds);
       for (const r of decomps) {
         const isPiao = isPiaoAll && r.tripletCount * 3 === hand.length - 2;
@@ -466,7 +475,10 @@
           hasTripletInHand: r.hasTriplet,
           tripletCount: r.tripletCount,
           tripletTiles: r.tripletTiles,
-          pairTile
+          naturalTripletCount: r.naturalTripletCount || 0,
+          naturalTripletTiles: r.naturalTripletTiles || [],
+          pairTile,
+          pairIsNatural: Boolean(pairIsNatural)
         };
         cand.erBaCount = calcLiaoyangErBa(cand, counts, melds, wildId);
         const sc = scoreCandidate(cand);
@@ -480,20 +492,20 @@
     for (let i = 0; i < 34; i++) {
       if (counts[i] >= 2) {
         counts[i] -= 2;
-        const decomps = collectMeldDecompositions(counts, wilds, [], []);
-        if (decomps.length > 0) evaluateDecomps(decomps, i, wilds);
+        const decomps = collectMeldDecompositions(counts, wilds, [], [], []);
+        if (decomps.length > 0) evaluateDecomps(decomps, i, true, wilds);
         counts[i] += 2;
       } else if (counts[i] === 1 && wilds >= 1) {
         counts[i] -= 1;
-        const decomps = collectMeldDecompositions(counts, wilds - 1, [], []);
-        if (decomps.length > 0) evaluateDecomps(decomps, i, wilds - 1);
+        const decomps = collectMeldDecompositions(counts, wilds - 1, [], [], []);
+        if (decomps.length > 0) evaluateDecomps(decomps, i, false, wilds - 1);
         counts[i] += 1;
       }
     }
 
     if (wilds >= 2) {
-      const decomps = collectMeldDecompositions(counts, wilds - 2, [], []);
-      if (decomps.length > 0) evaluateDecomps(decomps, -1, wilds - 2);
+      const decomps = collectMeldDecompositions(counts, wilds - 2, [], [], []);
+      if (decomps.length > 0) evaluateDecomps(decomps, -1, false, wilds - 2);
     }
 
     return bestRes;
@@ -677,13 +689,14 @@
       tags.push(`亮二八×${erBaCnt}+${erBaCnt}番`);
     }
 
-    // 3. 亮出三岔 / 四岔
-    if (tripletCnt >= 4) {
-      fan += 2;
-      tags.push('亮四岔+2番');
-    } else if (tripletCnt === 3) {
+    // 3. 亮出三叉 / 四叉（三叉与四叉单独计算，均计入）
+    if (tripletCnt >= 3) {
       fan += 1;
-      tags.push('亮三岔+1番');
+      tags.push('亮三叉+1番');
+    }
+    if (tripletCnt >= 4) {
+      fan += 1;
+      tags.push('亮四叉+1番');
     }
 
     // 4. 亮出大哥大（亮出中发白 ≥ 3张）
@@ -789,6 +802,13 @@
       let fan = 1; // 底番 1 番
       const allTiles = [...hand, ...getMeldTiles(melds)];
       const isSevenPairs = res.type === '七小对' || res.type === '龙七对';
+      const hasWildTile = wildId >= 0 && allTiles.includes(wildId);
+
+      // 素胡：全手没有使用混牌胡牌 +1番
+      if (!hasWildTile) {
+        tags.push('素胡 +1番');
+        fan += 1;
+      }
 
       if (isSelfDraw) {
         tags.push('自摸 +1番');
@@ -854,14 +874,15 @@
         }
       }
 
-      // 三岔 (+1番) / 四岔 (+2番)：刻子/横牌总数（手牌刻子 + 碰/杠副露）
+      // 三叉 (+1番) / 四叉 (+1番)：严格只计纯自然碰/杠/手牌暗刻（用混顶替的叉不计入，飘胡时三叉与四叉均单独计算在内！）
       const meldTriplets = (melds || []).filter((m) => m.type === 'pong' || m.type === 'kong' || (!m.type && (m.count || 3) >= 3)).length;
-      const totalTriplets = (res.tripletCount || 0) + meldTriplets;
-      if (totalTriplets >= 4) {
-        tags.push('四岔 +2番');
-        fan += 2;
-      } else if (totalTriplets === 3) {
-        tags.push('三岔 +1番');
+      const naturalTotalTriplets = (res.naturalTripletCount || 0) + meldTriplets;
+      if (naturalTotalTriplets >= 3) {
+        tags.push('三叉 +1番');
+        fan += 1;
+      }
+      if (naturalTotalTriplets >= 4) {
+        tags.push('四叉 +1番');
         fan += 1;
       }
 
@@ -880,8 +901,8 @@
         fan += 1;
       }
 
-      // 大哥大：中发白有任意三张以上
-      const dragonTotal = allTiles.filter((id) => isDragon(id)).length;
+      // 大哥大：纯正中发白有任意三张以上（混牌不计入）
+      const dragonTotal = allTiles.filter((id) => id !== wildId && isDragon(id)).length;
       if (dragonTotal >= 3) {
         tags.push('大哥大 +1番');
         fan += 1;

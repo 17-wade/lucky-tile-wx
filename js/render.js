@@ -780,18 +780,22 @@
 
     const cx = x + w / 2;
     const cy = ty + faceH / 2;
-    const fw = w - 6;
-    const fh = faceH - 6;
+    const fw = w - 4;
+    // 筒、条的图案下移，给左上数字留出独立空间。
+    const hasIndex = tileId >= 0 && tileId <= 26 && !isDingque && w >= 26;
+    const inset = hasIndex && tileId >= 9 ? Math.max(10, w * 0.21) : 0;
+    const patternY = cy + inset / 2;
+    const fh = faceH - 4 - inset;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
     // 左上角大号高清数字角标（适老化加粗+白底描边，6/7/8/9 一眼分辨！）
-    if (tileId >= 0 && tileId <= 26 && !isDingque && w >= 26) {
+    if (hasIndex) {
       const idxNum = (tileId % 9) + 1;
       ctx.save();
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.font = `900 ${Math.max(11, Math.round(w * 0.25))}px sans-serif`;
+      ctx.font = `900 ${Math.max(11, Math.round(w * 0.27))}px sans-serif`;
       ctx.lineWidth = 2.4;
       ctx.strokeStyle = 'rgba(255, 254, 250, 0.92)';
       ctx.strokeText(String(idxNum), x + 3, ty + 1.5);
@@ -804,21 +808,21 @@
       // 万子：深墨数字 + 朱红「萬」
       const labels = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
       ctx.fillStyle = C_INK;
-      ctx.font = `900 ${Math.round(w * 0.46)}px "Songti SC", "STSong", "PingFang SC", serif`;
-      ctx.fillText(labels[tileId], cx, cy - faceH * 0.18);
+      ctx.font = `900 ${Math.round(w * 0.51)}px "Songti SC", "STSong", "PingFang SC", serif`;
+      ctx.fillText(labels[tileId], cx, cy - faceH * 0.185);
 
       ctx.fillStyle = C_RED;
-      ctx.font = `900 ${Math.round(w * 0.42)}px "Songti SC", "STSong", "PingFang SC", serif`;
-      ctx.fillText('萬', cx, cy + faceH * 0.21);
+      ctx.font = `900 ${Math.round(w * 0.48)}px "Songti SC", "STSong", "PingFang SC", serif`;
+      ctx.fillText('萬', cx, cy + faceH * 0.23);
     } else if (tileId >= 9 && tileId <= 17) {
       // 筒子：正宗同心圆彩饼
       const num = tileId - 8;
       if (num === 1) {
-        drawOneTong(ctx, cx, cy, Math.min(fw, fh) * 0.42);
+        drawOneTong(ctx, cx, patternY, Math.min(fw, fh) * 0.42);
       } else {
         const pts = TONG_PATTERNS[num];
-        const spanX = fw * 0.36;
-        const spanY = fh * 0.39;
+        const spanX = fw * 0.41;
+        const spanY = fh * 0.44;
         const dotR = num >= 8
           ? Math.min(fw * 0.135, fh * 0.088)
           : num === 7
@@ -829,13 +833,13 @@
                 ? Math.min(fw, fh) * 0.18
                 : Math.min(fw, fh) * 0.21;
         pts.forEach(([px, py, col]) => {
-          drawMahjongCircle(ctx, cx + px * spanX, cy + py * spanY, dotR, col);
+          drawMahjongCircle(ctx, cx + px * spanX, patternY + py * spanY, dotR, col);
         });
       }
     } else if (tileId >= 18 && tileId <= 26) {
       // 条子：正宗竹节与幺鸡
       const num = tileId - 17;
-      drawTiaoPattern(ctx, num, cx, cy, fw, fh);
+      drawTiaoPattern(ctx, num, cx, patternY, fw, fh);
     } else if (tileId >= 27 && tileId <= 33) {
       const honors = ['東', '南', '西', '北', '中', '發', '白'];
       const ch = honors[tileId - 27];
@@ -849,7 +853,7 @@
         fillRR(ctx, bx + 3, by + 3, bw - 6, bh - 6, 2, null, '#60a5fa', 1.1);
       } else {
         ctx.fillStyle = ch === '中' ? C_RED : ch === '發' ? C_GREEN : C_INK;
-        ctx.font = `900 ${Math.round(w * 0.6)}px "Songti SC", "STSong", "PingFang SC", serif`;
+        ctx.font = `900 ${Math.round(w * 0.72)}px "Songti SC", "STSong", "PingFang SC", serif`;
         ctx.fillText(ch, cx, cy + 1);
       }
     }
@@ -986,29 +990,41 @@
   }
 
   /**
-   * 全自动麻将机中控轮盘（金属嵌边 + LED高亮出牌方 + 大号清晰余牌数）
+   * 全自动麻将机中控轮盘（金属嵌边 + LED高亮出牌方 + 内嵌超大倒计时零重叠 + 清晰余牌数）
    */
-  function drawCentralCompass(ctx, cx, cy, activeRelDir, wallCount, roundLabel = '') {
-    const bw = 100;
-    const bh = 68;
+  function drawCentralCompass(ctx, cx, cy, activeRelDir, wallCount, roundLabel = '', countdownSec = -1) {
+    const bw = 104;
+    const bh = 72;
     const x = cx - bw / 2;
     const y = cy - bh / 2;
+    const showTimer = typeof countdownSec === 'number' && countdownSec >= 0;
+    const urgent = showTimer && countdownSec <= 5;
+    const warn = showTimer && countdownSec <= 8 && !urgent;
 
     ctx.save();
-    fillRR(ctx, x - 2, y - 2, bw + 4, bh + 4, 14, 'rgba(0, 0, 0, 0.35)');
+    fillRR(ctx, x - 2, y - 2, bw + 4, bh + 4, 15, 'rgba(0, 0, 0, 0.38)');
     const panelG = ctx.createLinearGradient(x, y, x, y + bh);
-    panelG.addColorStop(0, '#1e293b');
-    panelG.addColorStop(1, '#090f1c');
-    fillRR(ctx, x, y, bw, bh, 13, panelG, 'rgba(245, 196, 81, 0.48)', 1.6);
-    fillRR(ctx, x + 6, y + 6, bw - 12, bh - 12, 8, 'rgba(7, 12, 22, 0.86)', 'rgba(255,255,255,0.08)', 1);
+    if (urgent) {
+      panelG.addColorStop(0, '#9f1239');
+      panelG.addColorStop(1, '#4c0519');
+    } else if (warn) {
+      panelG.addColorStop(0, '#78350f');
+      panelG.addColorStop(1, '#451a03');
+    } else {
+      panelG.addColorStop(0, '#1e293b');
+      panelG.addColorStop(1, '#090f1c');
+    }
+    const borderCol = urgent ? '#fda4af' : warn ? '#fde047' : 'rgba(245, 196, 81, 0.52)';
+    fillRR(ctx, x, y, bw, bh, 14, panelG, borderCol, urgent ? 2.2 : 1.7);
+    fillRR(ctx, x + 6, y + 6, bw - 12, bh - 12, 9, 'rgba(7, 12, 22, 0.82)', 'rgba(255,255,255,0.08)', 1);
 
     const drawEdge = (dir, rx, ry, rw, rh) => {
       const active = activeRelDir === dir;
       if (active) {
-        ctx.shadowColor = '#fde047';
+        ctx.shadowColor = urgent ? '#fb7185' : '#fde047';
         ctx.shadowBlur = 12;
       }
-      fillRR(ctx, rx, ry, rw, rh, 3, active ? '#fbbf24' : 'rgba(148, 163, 184, 0.24)');
+      fillRR(ctx, rx, ry, rw, rh, 3, active ? (urgent ? '#fb7185' : '#fbbf24') : 'rgba(148, 163, 184, 0.24)');
       ctx.shadowBlur = 0;
     };
     drawEdge(2, cx - 22, y + 2.5, 44, 5);
@@ -1019,18 +1035,29 @@
     const arrows = ['▼', '▶', '▲', '◀'];
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fde047';
-    ctx.font = '900 13.5px sans-serif';
-    ctx.fillText(arrows[activeRelDir] || '●', cx, cy - 13);
 
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 14px sans-serif';
-    ctx.fillText(`余${wallCount}张`, cx, cy + 5);
+    if (showTimer) {
+      ctx.fillStyle = urgent ? '#fecdd3' : warn ? '#fef08a' : '#7dd3fc';
+      ctx.font = '900 18px sans-serif';
+      ctx.fillText(urgent ? `⏰ ${countdownSec}s` : `⏱ ${countdownSec}s`, cx, cy - 8);
 
-    if (roundLabel) {
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '700 10.5px sans-serif';
-      ctx.fillText(roundLabel, cx, cy + 22);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '800 12px sans-serif';
+      ctx.fillText(`余${wallCount}张`, cx, cy + 16);
+    } else {
+      ctx.fillStyle = '#fde047';
+      ctx.font = '900 13.5px sans-serif';
+      ctx.fillText(arrows[activeRelDir] || '●', cx, cy - 14);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 14.5px sans-serif';
+      ctx.fillText(`余${wallCount}张`, cx, cy + 5);
+
+      if (roundLabel) {
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '700 11px sans-serif';
+        ctx.fillText(roundLabel, cx, cy + 23);
+      }
     }
 
     ctx.restore();

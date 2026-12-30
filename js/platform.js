@@ -322,8 +322,8 @@
     }
 
     const canvas = document.getElementById('game-canvas');
-    const maxW = Math.min(window.innerWidth - 28, 1080);
-    const maxH = Math.min(window.innerHeight - 60, 608);
+    const maxW = Math.min(window.innerWidth - 12, 1280);
+    const maxH = Math.min(window.innerHeight - 12, 720);
     let cssW = maxW;
     let cssH = cssW / (LOGICAL_W / LOGICAL_H);
     if (cssH > maxH) {
@@ -351,7 +351,7 @@
       if (!url || typeof Image === 'undefined') return null;
       if (avatarImgCache[url]) return avatarImgCache[url];
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (/^https?:/.test(url)) img.crossOrigin = 'anonymous';
       img._loaded = false;
       img.onload = () => { img._loaded = true; };
       img.onerror = () => { img._loaded = false; };
